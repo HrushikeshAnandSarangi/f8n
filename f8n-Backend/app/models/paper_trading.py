@@ -24,6 +24,12 @@ class PaperSession(db.Model):
     activity_log = db.relationship(
         "ActivityLogEntry", backref="session", cascade="all, delete-orphan", order_by="ActivityLogEntry.timestamp"
     )
+    traces = db.relationship(
+        "AgentDecisionTrace",
+        backref="paper_session",
+        cascade="all, delete-orphan",
+        order_by="AgentDecisionTrace.timestamp",
+    )
 
     def to_dict(self, include_details=False):
         data = {
@@ -39,6 +45,7 @@ class PaperSession(db.Model):
             data["trades"] = [t.to_dict() for t in self.trades]
             data["equity_curve"] = [p.to_dict() for p in self.equity_points]
             data["activity_log"] = [a.to_dict() for a in self.activity_log]
+            data["traces"] = [tr.to_dict() for tr in self.traces]
         return data
 
 

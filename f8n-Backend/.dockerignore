@@ -5,5 +5,8 @@ __pycache__
 .venv
 venv
 .pytest_cache
+.ruff_cache
+.coverage
+f8n.db
 .env
 tests

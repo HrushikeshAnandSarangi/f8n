@@ -1,23 +1,15 @@
 {
-  "name": "acta-hackathon-starter",
+  "name": "f8n",
   "version": "1.0.0",
-  "description": "ACTA 24-hour Global Hackathon starter repository",
-  "main": "index.js",
+  "description": "Visual crypto trading agent builder, behavioral backtester, and guarded paper-trading sandbox",
+  "private": true,
   "scripts": {
-    "verify": "node verify-submission.js",
-    "start": "echo 'Add your start command here!'",
-    "test": "echo 'Add your test command here!'"
+    "dev:frontend": "npm --prefix f8n run dev",
+    "build:frontend": "npm --prefix f8n run build",
+    "lint:frontend": "npm --prefix f8n run lint",
+    "test:frontend": "npm --prefix f8n test",
+    "test:backend": "pytest f8n-Backend/tests"
   },
-  "keywords": [
-    "hackathon",
-    "acta",
-    "starter"
-  ],
-  "author": "ACTA Studios",
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/actastudios/global-hackathon-v1"
-  }
+  "license": "MIT"
 }
 

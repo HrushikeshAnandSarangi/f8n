@@ -9,55 +9,101 @@ path here can place a real-money order.
 
 import logging
 import os
-from datetime import datetime
+import threading
+from datetime import datetime, timezone
 
 from app.execution.portfolio import Portfolio
 from app.extensions import db, socketio
 from app.graph.engine import GraphEngine
 from app.graph.execution_context import LiveContext
+from app.models.agent_trace import AgentDecisionTrace
 from app.models.paper_trading import ActivityLogEntry, PaperEquityPoint, PaperSession, PaperTrade
 
 logger = logging.getLogger(__name__)
 
 POLL_INTERVAL_SECONDS = 5
 
+_testnet_clients = {}
+_testnet_lock = threading.Lock()
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 
 def run_paper_session(app, session_id, stop_event):
     with app.app_context():
-        session = PaperSession.query.get(session_id)
+        session = db.session.get(PaperSession, session_id)
         if not session:
             return
 
         portfolio = Portfolio(session.starting_capital)
         engine = GraphEngine()
+        runtime_state = {}
 
         def on_log(message, level="info"):
             _record_log(session_id, message, level)
 
+        def on_guard_event(event, signal):
+            socketio.emit(
+                "guard_event",
+                {
+                    "timestamp": event["timestamp"].isoformat(),
+                    "node_id": event["node_id"],
+                    "status": event["status"],
+                    "reason": event["reason"],
+                    "action": signal.get("action") if isinstance(signal, dict) else None,
+                },
+                room=f"session_{session_id}",
+            )
+
         try:
             while not stop_event.is_set():
-                ctx = LiveContext(session_id=session_id, on_log=on_log)
+                ctx = LiveContext(
+                    session_id=session_id,
+                    on_log=on_log,
+                    portfolio=portfolio,
+                    runtime_state=runtime_state,
+                    on_guard_event=on_guard_event,
+                )
                 try:
                     signals = engine.run_tick(session.graph_json, ctx)
+                    _persist_traces(session_id, ctx.traces)
                     for signal in signals:
                         _apply_signal(session_id, portfolio, signal, on_log)
                     _record_equity(session_id, portfolio.equity(ctx.get_price))
+
+                    if ctx.halt_reason:
+                        session = db.session.get(PaperSession, session_id)
+                        if session:
+                            session.status = "halted_by_guard"
+                            session.error = ctx.halt_reason
+                            session.stopped_at = _utc_now_naive()
+                            db.session.commit()
+                        on_log(f"Session halted by safety guard: {ctx.halt_reason}", "error")
+                        socketio.emit(
+                            "session_status",
+                            {"status": "halted_by_guard", "error": ctx.halt_reason},
+                            room=f"session_{session_id}",
+                        )
+                        return
                 except Exception as exc:  # noqa: BLE001 - one bad tick shouldn't kill the session
                     logger.exception("Paper session %s tick failed", session_id)
                     on_log(f"Tick failed, will retry: {exc}", "warn")
                 stop_event.wait(POLL_INTERVAL_SECONDS)
         except Exception as exc:  # noqa: BLE001
-            session = PaperSession.query.get(session_id)
-            session.status = "error"
-            session.error = str(exc)
-            session.stopped_at = datetime.utcnow()
-            db.session.commit()
+            session = db.session.get(PaperSession, session_id)
+            if session:
+                session.status = "error"
+                session.error = str(exc)
+                session.stopped_at = _utc_now_naive()
+                db.session.commit()
             on_log(f"Session stopped due to error: {exc}", "error")
         else:
-            session = PaperSession.query.get(session_id)
+            session = db.session.get(PaperSession, session_id)
             if session and session.status == "running":
                 session.status = "stopped"
-                session.stopped_at = datetime.utcnow()
+                session.stopped_at = _utc_now_naive()
                 db.session.commit()
                 on_log("Session stopped", "info")
 
@@ -65,15 +111,21 @@ def run_paper_session(app, session_id, stop_event):
 def _get_binance_testnet_client():
     import ccxt
 
-    client = ccxt.binance(
-        {
-            "apiKey": os.environ.get("BINANCE_TESTNET_API_KEY"),
-            "secret": os.environ.get("BINANCE_TESTNET_SECRET"),
-            "enableRateLimit": True,
-        }
-    )
-    client.set_sandbox_mode(True)
-    return client
+    api_key = os.environ.get("BINANCE_TESTNET_API_KEY")
+    secret = os.environ.get("BINANCE_TESTNET_SECRET")
+    cache_key = (api_key, secret)
+    with _testnet_lock:
+        if cache_key not in _testnet_clients:
+            client = ccxt.binance(
+                {
+                    "apiKey": api_key,
+                    "secret": secret,
+                    "enableRateLimit": True,
+                }
+            )
+            client.set_sandbox_mode(True)
+            _testnet_clients[cache_key] = client
+        return _testnet_clients[cache_key]
 
 
 def _apply_signal(session_id, portfolio, signal, on_log):
@@ -114,7 +166,7 @@ def _apply_signal(session_id, portfolio, signal, on_log):
 def _record_trade(session_id, symbol, side, exchange, price, quantity, fee, is_testnet_order, order_id, pnl):
     trade = PaperTrade(
         session_id=session_id,
-        timestamp=datetime.utcnow(),
+        timestamp=_utc_now_naive(),
         symbol=symbol,
         side=side,
         exchange=exchange,
@@ -131,14 +183,40 @@ def _record_trade(session_id, symbol, side, exchange, price, quantity, fee, is_t
 
 
 def _record_equity(session_id, equity):
-    point = PaperEquityPoint(session_id=session_id, timestamp=datetime.utcnow(), equity=equity)
+    point = PaperEquityPoint(session_id=session_id, timestamp=_utc_now_naive(), equity=equity)
     db.session.add(point)
     db.session.commit()
     socketio.emit("paper_equity", point.to_dict(), room=f"session_{session_id}")
 
 
 def _record_log(session_id, message, level):
-    entry = ActivityLogEntry(session_id=session_id, timestamp=datetime.utcnow(), level=level, message=message)
+    entry = ActivityLogEntry(session_id=session_id, timestamp=_utc_now_naive(), level=level, message=message)
     db.session.add(entry)
     db.session.commit()
     socketio.emit("paper_activity", entry.to_dict(), room=f"session_{session_id}")
+
+
+def _persist_traces(session_id, traces):
+    if not traces:
+        return
+    saved = []
+    for tr in traces:
+        row = AgentDecisionTrace(
+            session_id=session_id,
+            timestamp=tr["timestamp"] or _utc_now_naive(),
+            node_id=tr["node_id"],
+            agent_role=tr["agent_role"],
+            provider=tr["provider"],
+            model=tr["model"],
+            tool_calls_json=tr.get("tool_calls", []),
+            decision_json=tr.get("decision", {}),
+            guard_status=tr.get("guard_status", "none"),
+            veto_reason=tr.get("veto_reason"),
+            invalid_action=bool(tr.get("invalid_action", False)),
+            latency_ms=float(tr.get("latency_ms", 0.0)),
+        )
+        db.session.add(row)
+        saved.append(row)
+    db.session.commit()
+    for row in saved:
+        socketio.emit("agent_decision", row.to_dict(), room=f"session_{session_id}")

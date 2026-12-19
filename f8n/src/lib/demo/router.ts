@@ -104,6 +104,13 @@ function handleBacktests(method: string, segments: string[], body: unknown): Dem
 }
 
 function handlePaperSessions(method: string, segments: string[], body: unknown): DemoResponse {
+  if (segments[1] === "readiness" && segments[2] && method === "get") {
+    const strategyId = Number(segments[2]);
+    const report = store.evaluateReadiness(strategyId);
+    if (!report) throw new DemoApiError(404, { error: "Not found" });
+    return { status: 200, data: report };
+  }
+
   const id = segments[1] ? Number(segments[1]) : null;
   const action = segments[2];
 

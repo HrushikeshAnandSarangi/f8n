@@ -26,6 +26,12 @@ class BacktestRun(db.Model):
         cascade="all, delete-orphan",
         order_by="BacktestEquityPoint.timestamp",
     )
+    traces = db.relationship(
+        "AgentDecisionTrace",
+        backref="backtest_run",
+        cascade="all, delete-orphan",
+        order_by="AgentDecisionTrace.timestamp",
+    )
 
     def to_dict(self, include_details=False):
         data = {
@@ -43,6 +49,7 @@ class BacktestRun(db.Model):
         if include_details:
             data["trades"] = [t.to_dict() for t in self.trades]
             data["equity_curve"] = [p.to_dict() for p in self.equity_points]
+            data["traces"] = [tr.to_dict() for tr in self.traces]
         return data
 
 

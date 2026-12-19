@@ -28,7 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { api } from "@/lib/api";
 import { fetcher } from "@/lib/swr";
-import type { BlockSpec, GraphEdgeData, Strategy, StrategyGraph } from "@/types/agent";
+import type { BlockSpec, GraphEdgeData, ReadinessReport, Strategy, StrategyGraph } from "@/types/agent";
 
 const nodeTypes = { block: BlockNodeComponent };
 
@@ -176,11 +176,26 @@ function BuilderInner() {
             <Save className="mr-2 h-4 w-4" />
             Save
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setShowBacktestModal(true)}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={async () => {
+              await save();
+              setShowBacktestModal(true);
+            }}
+            disabled={saving}
+          >
             <PlayCircle className="mr-2 h-4 w-4" />
             Backtest
           </Button>
-          <Button size="sm" onClick={() => setShowDeployModal(true)}>
+          <Button
+            size="sm"
+            onClick={async () => {
+              await save();
+              setShowDeployModal(true);
+            }}
+            disabled={saving}
+          >
             <Rocket className="mr-2 h-4 w-4" />
             Deploy as Paper Agent
           </Button>
@@ -316,6 +331,7 @@ function DeployModal({
   onClose: () => void;
   onStarted: (sessionId: number) => void;
 }) {
+  const { data: readiness } = useSWR<ReadinessReport>(`/paper-sessions/readiness/${strategyId}`, fetcher);
   const [startingCapital, setStartingCapital] = useState(10000);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -337,12 +353,34 @@ function DeployModal({
   };
 
   return (
-    <Modal title="Deploy as paper agent" onClose={onClose}>
+    <Modal title="Deploy to guarded paper sandbox" onClose={onClose}>
       <div className="space-y-4">
         <p className="rounded-md bg-amber-100 p-3 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200">
-          PAPER / TESTNET only. Orders on Binance use the Binance Testnet (fake funds); any other exchange leg is
-          simulated against live prices. No real money is ever used.
+          PAPER / TESTNET sandbox only. Orders on Binance use Binance Testnet (fake funds); all other legs simulate
+          fills against live prices. No real money is ever used.
         </p>
+
+        {readiness && (
+          <div className="rounded-md border border-border bg-background p-3">
+            <div className="mb-2 flex items-center justify-between text-xs font-medium">
+              <span>Sim-to-Sandbox Readiness Gate</span>
+              <span className={readiness.ready ? "text-green-600" : "text-amber-500"}>
+                {readiness.ready ? "ALL CHECKS PASSED" : "WARNINGS PRESENT"}
+              </span>
+            </div>
+            <ul className="space-y-1.5 text-xs">
+              {readiness.checks.map((chk) => (
+                <li key={chk.name} className="flex items-center justify-between gap-2">
+                  <span className={chk.passed ? "text-foreground" : "text-amber-600 dark:text-amber-400"}>
+                    {chk.passed ? "✓" : "!"} {chk.label}
+                  </span>
+                  <span className="text-muted-foreground">{chk.detail}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         <Field label="Starting paper capital ($)">
           <input
             type="number"
@@ -353,7 +391,7 @@ function DeployModal({
         </Field>
         {error && <p className="text-sm text-red-500">{error}</p>}
         <Button onClick={submit} disabled={submitting} className="w-full">
-          {submitting ? "Deploying..." : "Deploy agent"}
+          {submitting ? "Deploying..." : "Deploy to Paper Sandbox"}
         </Button>
       </div>
     </Modal>

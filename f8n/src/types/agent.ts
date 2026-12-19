@@ -1,4 +1,4 @@
-export type BlockCategory = "source" | "indicator" | "logic" | "action";
+export type BlockCategory = "source" | "indicator" | "agent" | "logic" | "safety" | "action";
 
 export interface BlockPort {
   name: string;
@@ -67,6 +67,53 @@ export interface BacktestTrade {
   pnl: number | null;
 }
 
+export interface AgentToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+  ok: boolean;
+  result: Record<string, unknown>;
+}
+
+export interface AgentDecisionTrace {
+  id: number;
+  run_id?: number | null;
+  session_id?: number | null;
+  timestamp: string;
+  node_id: string;
+  agent_role: string;
+  provider: string;
+  model: string;
+  tool_calls: AgentToolCall[];
+  decision: {
+    action: "buy" | "sell" | "hold";
+    exchange?: string;
+    symbol?: string;
+    quantity?: number;
+    confidence?: number;
+    rationale?: string;
+  };
+  guard_status: "none" | "approved" | "vetoed";
+  veto_reason: string | null;
+  invalid_action: boolean;
+  latency_ms: number;
+}
+
+export interface AgentBehaviorSummary {
+  total_decisions: number;
+  decision_counts: { buy: number; sell: number; hold: number };
+  total_tool_calls: number;
+  invalid_action_count: number;
+  invalid_action_rate_pct: number;
+  avg_decision_latency_ms: number;
+  avg_confidence: number;
+  proposed_trades: number;
+  approved_trades: number;
+  vetoed_trades: number;
+  veto_rate_pct: number;
+  veto_reasons: Record<string, number>;
+  halted_by_guard: string | null;
+}
+
 export interface BacktestSummary {
   starting_capital: number;
   ending_equity: number;
@@ -76,6 +123,9 @@ export interface BacktestSummary {
   trade_count: number;
   total_fees: number;
   sharpe_ratio: number;
+  buy_and_hold_return_pct?: number;
+  excess_return_pct?: number;
+  agent_behavior?: AgentBehaviorSummary;
 }
 
 export interface BacktestRun {
@@ -91,6 +141,7 @@ export interface BacktestRun {
   finished_at: string | null;
   trades?: BacktestTrade[];
   equity_curve?: EquityPoint[];
+  traces?: AgentDecisionTrace[];
   /** Demo-mode only - the real API serves this from GET /backtests/:id/candles instead. */
   candles?: Record<string, CandleBar[]>;
 }
@@ -148,15 +199,29 @@ export interface ActivityLogEntry {
   message: string;
 }
 
+export interface ReadinessCheck {
+  name: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface ReadinessReport {
+  strategy_id: number;
+  ready: boolean;
+  checks: ReadinessCheck[];
+}
+
 export interface PaperSession {
   id: number;
   strategy_id: number;
   starting_capital: number;
-  status: "running" | "stopped" | "error";
+  status: "running" | "stopped" | "error" | "halted_by_guard";
   error: string | null;
   created_at: string;
   stopped_at: string | null;
   trades?: PaperTrade[];
   equity_curve?: EquityPoint[];
   activity_log?: ActivityLogEntry[];
+  traces?: AgentDecisionTrace[];
 }

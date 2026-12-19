@@ -29,7 +29,15 @@ def test_threshold_triggers_above_and_not_below():
     block = ThresholdBlock()
     config = {"operator": ">=", "threshold": 1.0}
     assert block.execute(config, {"value": 1.5}, ctx=None)["triggered"] is True
+    assert block.execute(config, {"value": 1.0}, ctx=None)["triggered"] is True
     assert block.execute(config, {"value": 0.5}, ctx=None)["triggered"] is False
+
+    assert block.execute({"operator": ">", "threshold": 1.0}, {"value": 1.0}, ctx=None)["triggered"] is False
+    assert block.execute({"operator": ">", "threshold": 1.0}, {"value": 1.1}, ctx=None)["triggered"] is True
+    assert block.execute({"operator": "<", "threshold": 1.0}, {"value": 1.0}, ctx=None)["triggered"] is False
+    assert block.execute({"operator": "<", "threshold": 1.0}, {"value": 0.9}, ctx=None)["triggered"] is True
+    assert block.execute({"operator": "<=", "threshold": 1.0}, {"value": 1.0}, ctx=None)["triggered"] is True
+    assert block.execute({"operator": "<=", "threshold": 1.0}, {"value": 1.1}, ctx=None)["triggered"] is False
 
 
 def test_threshold_missing_value_does_not_trigger():

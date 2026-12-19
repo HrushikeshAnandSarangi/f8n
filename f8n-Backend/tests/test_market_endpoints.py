@@ -84,7 +84,7 @@ def test_leaderboard_ranks_by_best_return_and_includes_live_pnl(client):
     weak = _make_strategy("Weak Agent")
     _make_done_backtest(weak, total_return_pct=1.0)
 
-    untested = _make_strategy("Untested Agent")
+    _make_strategy("Untested Agent")
 
     session = PaperSession(strategy_id=strong.id, graph_json=_arbitrage_graph(), starting_capital=10000.0, status="running")
     db.session.add(session)

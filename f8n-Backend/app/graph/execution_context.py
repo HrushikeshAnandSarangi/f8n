@@ -1,6 +1,11 @@
 import bisect
+import threading
 import time as time_module
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class ExecutionContext:
@@ -8,6 +13,9 @@ class ExecutionContext:
     Historical replay (backtesting) and live polling (paper trading) each implement
     this the same way the strategy graph itself is the same for both.
     """
+
+    current_node_id = None
+    portfolio = None
 
     def get_price(self, exchange: str, symbol: str):
         raise NotImplementedError
@@ -20,6 +28,21 @@ class ExecutionContext:
     def log(self, message: str, level: str = "info"):
         pass
 
+    def get_runtime_state(self, key: str, default=None):
+        return default
+
+    def set_runtime_state(self, key: str, value):
+        pass
+
+    def record_trace(self, trace: dict):
+        pass
+
+    def record_guard_event(self, node_id: str, status: str, reason: str | None, signal: dict):
+        pass
+
+    def request_halt(self, reason: str):
+        pass
+
 
 class HistoricalContext(ExecutionContext):
     """Replays cached OHLCV series + any real sentiment snapshots that fall in range.
@@ -28,15 +51,51 @@ class HistoricalContext(ExecutionContext):
     sentiment_snapshots: {ticker: [(timestamp, {"reddit": {...}, "news": {...}}), ...]} sorted by time.
     """
 
-    def __init__(self, price_frames, sentiment_snapshots=None):
+    def __init__(self, price_frames, sentiment_snapshots=None, portfolio=None):
         self.price_frames = price_frames
         self.sentiment_snapshots = sentiment_snapshots or {}
+        self.portfolio = portfolio
         self.current_time = None
         self.logs = []
+        self.traces = []
+        self.guard_events = []
+        self.halt_reason = None
+        self._runtime_state = {}
         self._live_sentiment_fallback = {}
 
     def advance_to(self, ts: datetime):
         self.current_time = ts
+
+    def get_runtime_state(self, key: str, default=None):
+        return self._runtime_state.get(key, default)
+
+    def set_runtime_state(self, key: str, value):
+        self._runtime_state[key] = value
+
+    def record_trace(self, trace: dict):
+        entry = {
+            "timestamp": self.current_time,
+            "guard_status": "none",
+            "veto_reason": None,
+            **trace,
+        }
+        self.traces.append(entry)
+
+    def record_guard_event(self, node_id: str, status: str, reason: str | None, signal: dict):
+        self.guard_events.append(
+            {"timestamp": self.current_time, "node_id": node_id, "status": status, "reason": reason}
+        )
+        source_node_id = signal.get("node_id") if isinstance(signal, dict) else None
+        for entry in reversed(self.traces):
+            if entry.get("timestamp") == self.current_time and (
+                source_node_id is None or entry.get("node_id") == source_node_id
+            ):
+                entry["guard_status"] = status
+                entry["veto_reason"] = reason
+                break
+
+    def request_halt(self, reason: str):
+        self.halt_reason = reason
 
     def get_price(self, exchange, symbol):
         series = self.price_frames.get((exchange, symbol))
@@ -78,12 +137,62 @@ class LiveContext(ExecutionContext):
     """
 
     _sentiment_cache = {}  # class-level: shared across ticks within a session's bot loop
+    _sentiment_lock = threading.Lock()
 
-    def __init__(self, session_id, on_log=None, sentiment_ttl_seconds=600):
+    def __init__(
+        self,
+        session_id,
+        on_log=None,
+        sentiment_ttl_seconds=600,
+        portfolio=None,
+        runtime_state=None,
+        on_trace=None,
+        on_guard_event=None,
+    ):
         self.session_id = session_id
         self.on_log = on_log
         self.sentiment_ttl_seconds = sentiment_ttl_seconds
+        self.portfolio = portfolio
+        self._runtime_state = runtime_state if runtime_state is not None else {}
+        self.on_trace = on_trace
+        self.on_guard_event = on_guard_event
         self._price_cache = {}
+        self.traces = []
+        self.guard_events = []
+        self.halt_reason = None
+        self.current_time = _utc_now_naive()
+
+    def get_runtime_state(self, key: str, default=None):
+        return self._runtime_state.get(key, default)
+
+    def set_runtime_state(self, key: str, value):
+        self._runtime_state[key] = value
+
+    def record_trace(self, trace: dict):
+        entry = {
+            "timestamp": self.current_time,
+            "guard_status": "none",
+            "veto_reason": None,
+            **trace,
+        }
+        self.traces.append(entry)
+        if self.on_trace:
+            self.on_trace(entry)
+
+    def record_guard_event(self, node_id: str, status: str, reason: str | None, signal: dict):
+        event = {"timestamp": self.current_time, "node_id": node_id, "status": status, "reason": reason}
+        self.guard_events.append(event)
+        source_node_id = signal.get("node_id") if isinstance(signal, dict) else None
+        for entry in reversed(self.traces):
+            if source_node_id is None or entry.get("node_id") == source_node_id:
+                entry["guard_status"] = status
+                entry["veto_reason"] = reason
+                break
+        if self.on_guard_event:
+            self.on_guard_event(event, signal)
+
+    def request_halt(self, reason: str):
+        self.halt_reason = reason
 
     def get_price(self, exchange, symbol):
         key = (exchange, symbol)
@@ -96,16 +205,17 @@ class LiveContext(ExecutionContext):
     def get_sentiment(self, ticker, sources=None):
         cache_key = (ticker, tuple(sorted((sources or {}).items())))
         now = time_module.time()
-        cached = self._sentiment_cache.get(cache_key)
-        if cached and now - cached[0] < self.sentiment_ttl_seconds:
-            return cached[1]
+        with LiveContext._sentiment_lock:
+            cached = self._sentiment_cache.get(cache_key)
+            if cached and now - cached[0] < self.sentiment_ttl_seconds:
+                return cached[1]
 
         from app.extensions import db
         from app.models.sentiment import SentimentSnapshot
         from app.sentiment_engine.pipeline import fetch_sentiment
 
         data = fetch_sentiment(ticker, sources=sources)
-        ts = datetime.utcnow()
+        ts = _utc_now_naive()
         for source in ("reddit", "news"):
             breakdown = data.get(source) or {}
             db.session.add(
@@ -120,7 +230,8 @@ class LiveContext(ExecutionContext):
             )
         db.session.commit()
 
-        LiveContext._sentiment_cache[cache_key] = (now, data)
+        with LiveContext._sentiment_lock:
+            LiveContext._sentiment_cache[cache_key] = (now, data)
         return data
 
     def log(self, message, level="info"):

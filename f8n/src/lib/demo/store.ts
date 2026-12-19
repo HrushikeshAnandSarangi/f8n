@@ -1,4 +1,18 @@
-import type { ActivityLogEntry, BacktestRun, BacktestTrade, CandleBar, EquityPoint, LeaderboardRow, PaperSession, PaperTrade, Strategy, StrategyGraph } from "@/types/agent";
+import type {
+  ActivityLogEntry,
+  AgentBehaviorSummary,
+  AgentDecisionTrace,
+  BacktestRun,
+  BacktestTrade,
+  CandleBar,
+  EquityPoint,
+  LeaderboardRow,
+  PaperSession,
+  PaperTrade,
+  ReadinessReport,
+  Strategy,
+  StrategyGraph,
+} from "@/types/agent";
 import { fakeSocket } from "./fake-socket";
 
 const STORAGE_KEY = "f8n_demo_store";
@@ -101,9 +115,65 @@ function sentimentGraph(): StrategyGraph {
   };
 }
 
+function multiAgentGraph(): StrategyGraph {
+  return {
+    nodes: [
+      {
+        id: "mkt",
+        type: "agent.market_analyst",
+        config: { provider: "openrouter", model: "openai/gpt-4o-mini", exchange: "binance", compare_exchange: "kraken", symbol: "BTC/USDT", quantity: 0.01, spread_threshold: 0.4, decision_cadence_seconds: 60 },
+        position: { x: 60, y: 60 },
+      },
+      {
+        id: "sent",
+        type: "agent.sentiment_analyst",
+        config: { provider: "openrouter", model: "openai/gpt-4o-mini", ticker: "BTC-USD", exchange: "binance", symbol: "BTC/USDT", quantity: 0.01, sentiment_threshold: 15, decision_cadence_seconds: 300 },
+        position: { x: 60, y: 260 },
+      },
+      {
+        id: "coord",
+        type: "agent.coordinator",
+        config: { provider: "openrouter", model: "anthropic/claude-3.5-sonnet", exchange: "binance", symbol: "BTC/USDT", quantity: 0.01, decision_cadence_seconds: 60, require_tool_verification: true },
+        position: { x: 380, y: 150 },
+      },
+      {
+        id: "guard",
+        type: "safety.risk_guard",
+        config: { min_confidence: 0.6, cooldown_seconds: 60, max_position_qty: 0.1, max_order_notional_pct: 0.25, max_drawdown_pct: 10.0 },
+        position: { x: 700, y: 150 },
+      },
+      {
+        id: "buy",
+        type: "action.paper_buy",
+        config: { exchange: "binance", symbol: "BTC/USDT", quantity: 0.01, fee_pct: 0.001 },
+        position: { x: 1000, y: 90 },
+      },
+      {
+        id: "sell",
+        type: "action.paper_sell",
+        config: { exchange: "binance", symbol: "BTC/USDT", quantity: 0.01, fee_pct: 0.001 },
+        position: { x: 1000, y: 230 },
+      },
+    ],
+    edges: [
+      { source: "mkt", sourceHandle: "thesis", target: "coord", targetHandle: "thesis_a" },
+      { source: "sent", sourceHandle: "thesis", target: "coord", targetHandle: "thesis_b" },
+      { source: "coord", sourceHandle: "signal", target: "guard", targetHandle: "signal" },
+      { source: "guard", sourceHandle: "buy_trigger", target: "buy", targetHandle: "trigger" },
+      { source: "guard", sourceHandle: "sell_trigger", target: "sell", targetHandle: "trigger" },
+    ],
+  };
+}
+
 function seedData(): DemoData {
   const store: DemoData = { nextId: 0, strategies: [], backtests: [], paperSessions: [] };
   data = store;
+
+  const multiAgent = createStrategy({
+    name: "Demo: Autonomous Multi-Agent Desk (Guarded)",
+    description: "Market + Sentiment analysts call tools, Coordinator reconciles theses, and Risk Guard enforces safety limits.",
+    graph: multiAgentGraph(),
+  });
 
   const arbStrategy = createStrategy({
     name: "Demo: BTC Binance <-> Kraken Arbitrage",
@@ -118,14 +188,22 @@ function seedData(): DemoData {
   });
 
   const finishedRun = createBacktest({
-    strategy_id: arbStrategy.id,
+    strategy_id: multiAgent.id,
     start_date: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
     end_date: now(),
     starting_capital: 10000,
   });
   completeBacktest(finishedRun.id);
 
-  const session = createPaperSession({ strategy_id: arbStrategy.id, starting_capital: 10000 });
+  const arbRun = createBacktest({
+    strategy_id: arbStrategy.id,
+    start_date: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
+    end_date: now(),
+    starting_capital: 10000,
+  });
+  completeBacktest(arbRun.id);
+
+  const session = createPaperSession({ strategy_id: multiAgent.id, starting_capital: 10000 });
   seedSessionHistory(session.id);
 
   return store;
@@ -221,10 +299,11 @@ function completeBacktest(id: number) {
   const run = getBacktest(id);
   if (!run) return;
 
-  const { equityCurve, trades } = generateSyntheticSeries(run.start_date, run.end_date, run.starting_capital);
+  const { equityCurve, trades, traces } = generateSyntheticSeries(run.start_date, run.end_date, run.starting_capital);
   run.equity_curve = equityCurve;
   run.trades = trades;
-  run.summary = summarize(run.starting_capital, equityCurve, trades);
+  run.traces = traces;
+  run.summary = summarize(run.starting_capital, equityCurve, trades, traces);
   run.candles = generateSyntheticCandles(run.start_date, run.end_date, run.strategy_id);
   run.status = "done";
   run.finished_at = now();
@@ -242,10 +321,12 @@ function generateSyntheticCandles(startIso: string, endIso: string, strategyId: 
   const strategy = getStrategy(strategyId);
   const pairs = new Set<string>();
   for (const node of strategy?.graph?.nodes ?? []) {
-    if (node.type === "source.exchange_ticker") {
+    if (node.type === "source.exchange_ticker" || node.type.startsWith("agent.")) {
       const exchange = node.config?.exchange as string | undefined;
+      const compareExchange = node.config?.compare_exchange as string | undefined;
       const symbol = node.config?.symbol as string | undefined;
       if (exchange && symbol) pairs.add(`${exchange}:${symbol}`);
+      if (compareExchange && symbol) pairs.add(`${compareExchange}:${symbol}`);
     }
   }
 
@@ -286,6 +367,7 @@ function generateSyntheticSeries(startIso: string, endIso: string, startingCapit
 
   const equityCurve: EquityPoint[] = [];
   const trades: BacktestTrade[] = [];
+  const traces: AgentDecisionTrace[] = [];
   let equity = startingCapital;
   let price = 62000 + Math.random() * 8000;
 
@@ -293,34 +375,108 @@ function generateSyntheticSeries(startIso: string, endIso: string, startingCapit
     const timestamp = new Date(start + i * stepMs).toISOString();
     price = Math.max(1000, price * (1 + (Math.random() - 0.47) * 0.01));
 
-    if (i > 0 && Math.random() < 0.3) {
+    if (i > 0 && Math.random() < 0.35) {
       const side: "buy" | "sell" = Math.random() < 0.65 ? "buy" : "sell";
+      const vetoed = Math.random() < 0.25;
+      const confidence = vetoed ? Number((0.42 + Math.random() * 0.15).toFixed(2)) : Number((0.68 + Math.random() * 0.26).toFixed(2));
       const quantity = Number((0.005 + Math.random() * 0.02).toFixed(4));
-      const fee = Number((price * quantity * 0.001).toFixed(4));
-      const pnl = side === "sell" ? Number(((Math.random() - 0.3) * 40).toFixed(2)) : null;
-      const delta = side === "buy" ? -(price * quantity + fee) : price * quantity - fee + (pnl ?? 0);
-      equity += delta;
 
-      trades.push({
+      traces.push({
         id: nextId(),
         timestamp,
-        symbol: "BTC/USDT",
-        side,
-        exchange: Math.random() < 0.5 ? "binance" : "kraken",
-        price: Number(price.toFixed(2)),
-        quantity,
-        fee,
-        pnl,
+        node_id: "coord",
+        agent_role: "coordinator",
+        provider: "openrouter",
+        model: "anthropic/claude-3.5-sonnet",
+        tool_calls: [
+          { name: "get_spread", arguments: { exchange_a: "binance", exchange_b: "kraken", symbol: "BTC/USDT" }, ok: true, result: { spread_pct: 0.52 } },
+          { name: "get_portfolio_state", arguments: {}, ok: true, result: { cash: Number(equity.toFixed(2)) } },
+          { name: "submit_decision", arguments: { action: side, quantity, confidence }, ok: true, result: { ok: true } },
+        ],
+        decision: {
+          action: side,
+          exchange: "binance",
+          symbol: "BTC/USDT",
+          quantity,
+          confidence,
+          rationale: vetoed
+            ? `Proposed ${side} with moderate conviction (${(confidence * 100).toFixed(0)}%); Risk Guard intercepted.`
+            : `Consensus ${side.toUpperCase()} from Market & Sentiment analysts @ $${price.toFixed(2)}.`,
+        },
+        guard_status: vetoed ? "vetoed" : "approved",
+        veto_reason: vetoed ? `Confidence ${confidence.toFixed(2)} below minimum 0.60` : null,
+        invalid_action: false,
+        latency_ms: Number((180 + Math.random() * 220).toFixed(1)),
       });
+
+      if (!vetoed) {
+        const fee = Number((price * quantity * 0.001).toFixed(4));
+        const pnl = side === "sell" ? Number(((Math.random() - 0.3) * 40).toFixed(2)) : null;
+        const delta = side === "buy" ? -(price * quantity + fee) : price * quantity - fee + (pnl ?? 0);
+        equity += delta;
+
+        trades.push({
+          id: nextId(),
+          timestamp,
+          symbol: "BTC/USDT",
+          side,
+          exchange: Math.random() < 0.5 ? "binance" : "kraken",
+          price: Number(price.toFixed(2)),
+          quantity,
+          fee,
+          pnl,
+        });
+      }
     }
 
     equityCurve.push({ timestamp, equity: Number(equity.toFixed(2)) });
   }
 
-  return { equityCurve, trades };
+  return { equityCurve, trades, traces };
 }
 
-function summarize(startingCapital: number, equityCurve: EquityPoint[], trades: BacktestTrade[]) {
+function summarizeBehavior(traces: AgentDecisionTrace[]): AgentBehaviorSummary {
+  const counts = { buy: 0, sell: 0, hold: 0 };
+  let toolCalls = 0;
+  let proposed = 0;
+  let approved = 0;
+  let vetoed = 0;
+  let latSum = 0;
+  let confSum = 0;
+  const vetoReasons: Record<string, number> = {};
+
+  for (const tr of traces) {
+    counts[tr.decision.action] += 1;
+    if (tr.decision.action === "buy" || tr.decision.action === "sell") proposed += 1;
+    toolCalls += tr.tool_calls.length;
+    latSum += tr.latency_ms;
+    confSum += tr.decision.confidence ?? 0;
+    if (tr.guard_status === "approved") approved += 1;
+    if (tr.guard_status === "vetoed") {
+      vetoed += 1;
+      const reason = tr.veto_reason || "unspecified";
+      vetoReasons[reason] = (vetoReasons[reason] || 0) + 1;
+    }
+  }
+
+  return {
+    total_decisions: traces.length,
+    decision_counts: counts,
+    total_tool_calls: toolCalls,
+    invalid_action_count: 0,
+    invalid_action_rate_pct: 0,
+    avg_decision_latency_ms: traces.length ? Number((latSum / traces.length).toFixed(2)) : 0,
+    avg_confidence: traces.length ? Number((confSum / traces.length).toFixed(4)) : 0,
+    proposed_trades: proposed,
+    approved_trades: approved,
+    vetoed_trades: vetoed,
+    veto_rate_pct: proposed ? Number(((vetoed / proposed) * 100).toFixed(2)) : 0,
+    veto_reasons: vetoReasons,
+    halted_by_guard: null,
+  };
+}
+
+function summarize(startingCapital: number, equityCurve: EquityPoint[], trades: BacktestTrade[], traces: AgentDecisionTrace[]) {
   const endingEquity = equityCurve[equityCurve.length - 1]?.equity ?? startingCapital;
   const totalReturnPct = ((endingEquity - startingCapital) / startingCapital) * 100;
 
@@ -343,6 +499,7 @@ function summarize(startingCapital: number, equityCurve: EquityPoint[], trades: 
   const mean = returns.reduce((a, b) => a + b, 0) / (returns.length || 1);
   const variance = returns.reduce((a, b) => a + (b - mean) ** 2, 0) / (returns.length || 1);
   const sharpe = variance ? (mean / Math.sqrt(variance)) * Math.sqrt(returns.length) : 0;
+  const buyAndHoldReturnPct = 1.45;
 
   return {
     starting_capital: startingCapital,
@@ -353,7 +510,38 @@ function summarize(startingCapital: number, equityCurve: EquityPoint[], trades: 
     trade_count: trades.length,
     total_fees: Number(trades.reduce((sum, t) => sum + t.fee, 0).toFixed(4)),
     sharpe_ratio: Number(sharpe.toFixed(4)),
+    buy_and_hold_return_pct: buyAndHoldReturnPct,
+    excess_return_pct: Number((totalReturnPct - buyAndHoldReturnPct).toFixed(4)),
+    agent_behavior: summarizeBehavior(traces),
   };
+}
+
+export function evaluateReadiness(strategyId: number): ReadinessReport | undefined {
+  const strategy = getStrategy(strategyId);
+  if (!strategy) return undefined;
+  const store = ensureLoaded();
+  const nodes = strategy.graph?.nodes ?? [];
+  const hasSafetyGuard = nodes.some((n) => n.type === "safety.risk_guard" || n.type === "safety.cooldown");
+  const latestDone = store.backtests
+    .filter((b) => b.strategy_id === strategyId && b.status === "done")
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+
+  const hasBacktest = Boolean(latestDone);
+  const backtestFresh = Boolean(latestDone && latestDone.created_at >= strategy.updated_at);
+  const drawdown = latestDone?.summary?.max_drawdown_pct ?? null;
+  const drawdownOk = Boolean(hasBacktest && drawdown !== null && drawdown <= 25);
+  const invalidRate = latestDone?.summary?.agent_behavior?.invalid_action_rate_pct ?? (hasBacktest ? 0 : null);
+  const invalidOk = Boolean(hasBacktest && invalidRate !== null && invalidRate <= 10);
+
+  const checks = [
+    { name: "has_backtest", label: "Simulator backtest completed", passed: hasBacktest, detail: latestDone ? `Run #${latestDone.id}` : "No completed backtest yet" },
+    { name: "backtest_fresh", label: "Backtest matches latest graph edit", passed: backtestFresh, detail: backtestFresh ? "Up to date" : "Graph edited after last backtest" },
+    { name: "has_safety_guard", label: "Safety guard / cooldown attached", passed: hasSafetyGuard, detail: hasSafetyGuard ? "Risk Guard or Cooldown block present" : "No safety envelope block wired" },
+    { name: "drawdown_ok", label: "Simulated drawdown <= 25%", passed: drawdownOk, detail: drawdown !== null ? `${drawdown.toFixed(2)}%` : "N/A" },
+    { name: "invalid_action_ok", label: "Invalid tool/action rate <= 10%", passed: invalidOk, detail: invalidRate !== null ? `${invalidRate.toFixed(2)}%` : "N/A" },
+  ];
+
+  return { strategy_id: strategyId, ready: checks.every((c) => c.passed), checks };
 }
 
 // ---------------------------------------------------------------------------
@@ -563,6 +751,34 @@ function tickPaperSession(id: number) {
   if (trade) {
     session.trades = [trade, ...(session.trades || [])].slice(0, 200);
     fakeSocket.dispatch("paper_trade", trade);
+
+    const demoTrace: AgentDecisionTrace = {
+      id: nextId(),
+      session_id: session.id,
+      timestamp: now(),
+      node_id: "coord",
+      agent_role: "coordinator",
+      provider: "openrouter",
+      model: "anthropic/claude-3.5-sonnet",
+      tool_calls: [
+        { name: "get_price_quote", arguments: { exchange: trade.exchange, symbol: trade.symbol }, ok: true, result: { price: trade.price } },
+        { name: "get_portfolio_state", arguments: {}, ok: true, result: { cash: Number(runtime.cash.toFixed(2)) } },
+      ],
+      decision: {
+        action: trade.side,
+        exchange: trade.exchange,
+        symbol: trade.symbol,
+        quantity: trade.quantity,
+        confidence: 0.78,
+        rationale: `Approved ${trade.side.toUpperCase()} ${trade.quantity} ${trade.symbol} @ $${trade.price} inside Risk Guard envelope.`,
+      },
+      guard_status: "approved",
+      veto_reason: null,
+      invalid_action: false,
+      latency_ms: 195.4,
+    };
+    session.traces = [...(session.traces || []), demoTrace].slice(-100);
+    fakeSocket.dispatch("agent_decision", demoTrace);
 
     const tag = trade.is_testnet_order ? "TESTNET" : "PAPER";
     const entry: ActivityLogEntry = {

@@ -105,8 +105,14 @@ The block palette (`GET /api/blocks`) is the single source of truth for what blo
 | Source | **Sentiment Score** | Reddit + news sentiment for a ticker, from independently toggleable free sources (see below) |
 | Indicator | **Spread %** | `(price_b − price_a) / price_a × 100` — the arbitrage spread |
 | Indicator | **Sentiment Score** | Reduces a positive/negative/neutral breakdown to one scalar |
+| Agent | **LLM Trader Agent** | Tool-calling LLM agent (OpenRouter / OpenAI-compatible / deterministic) that inspects market & portfolio state before proposing a trade |
+| Agent | **Market Analyst Agent** | Specialist agent that calls price/spread tools across exchanges and emits a structured market thesis |
+| Agent | **Sentiment Analyst Agent** | Specialist agent that inspects Reddit & news sentiment via tools and emits a structured sentiment thesis |
+| Agent | **Coordinator Agent** | Orchestrator agent that reconciles upstream Market & Sentiment theses with portfolio state before proposing an action |
 | Logic | **Threshold** | Fires when a value crosses an operator/threshold |
 | Logic | **AND / OR** | Combine two boolean inputs |
+| Safety | **Risk Guard** | Safety envelope enforcing min confidence, cooldown, position cap, max order notional %, and drawdown circuit-breaker halt |
+| Safety | **Cooldown** | Rate-limits any boolean trigger so it fires at most once per `cooldown_seconds` |
 | Action | **Paper Buy / Sell** | Places a simulated (or Binance-testnet) order when triggered |
 | Action | **Log** | Records a note to the run's activity feed |
 
@@ -171,6 +177,9 @@ Nothing below is required to get a price-based (non-sentiment) arbitrage agent r
 | `BINANCE_TESTNET_API_KEY` / `BINANCE_TESTNET_SECRET` | Places real (fake-money) orders on [Binance Testnet](https://testnet.binance.vision) | No — simulated fill used otherwise |
 | `REDDIT_CLIENT_ID` / `REDDIT_CLIENT_SECRET` / `REDDIT_USER_AGENT` | Enables the Reddit sentiment source ([free app](https://www.reddit.com/prefs/apps)) | No — skipped if unset |
 | `CRYPTOPANIC_API_KEY` | Enables the CryptoPanic sentiment source ([free key](https://cryptopanic.com/developers/api/)) | No — skipped if unset |
+| `LLM_PROVIDER` | `auto`, `openrouter`, `openai_compatible`, or `deterministic` | No — defaults to `deterministic` when no keys are set |
+| `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` | Enables OpenRouter LLM tool-calling agents (e.g. `openai/gpt-4o-mini`, `anthropic/claude-3.5-sonnet`) | No — skipped if unset |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | Enables any OpenAI-compatible API (OpenAI, Groq, Together, Ollama, vLLM) | No — skipped if unset |
 
 **Frontend (`f8n/.env.local`)**
 
@@ -205,14 +214,18 @@ f8n/
 
 ```bash
 cd f8n-Backend
-pip install -r requirements.txt
-pytest
+pip install -r requirements-dev.txt
+ruff check app tests scripts
+pytest --cov=app --cov-branch --cov-fail-under=80
+python scripts/mutation_check.py --min-kill-pct 75
 ```
 
-The suite covers block math, the graph engine, the backtest/portfolio simulation, sentiment scoring, and API smoke tests — all deterministic and network-free. Exercising live ccxt/Reddit/Binance/RSS calls is a manual step (see Getting Started).
+The suite covers block math, LLM tool-calling & OpenRouter/OpenAI-compatible client formatting, multi-agent orchestration, Risk Guard safety limits, the graph engine, backtest behavioral evaluation, sentiment scoring, and API validation — all deterministic and network-free.
 
 ```bash
 cd f8n
+npm test        # Vitest unit tests
+npm run lint    # ESLint
 npm run build   # type-checks + production build
 ```
 

@@ -10,7 +10,7 @@ import { api } from "@/lib/api";
 import { useDemoMode } from "@/lib/demo/mode";
 import { fetcher } from "@/lib/swr";
 import { getSocket } from "@/lib/socket";
-import type { ActivityLogEntry, EquityPoint, PaperSession, PaperTrade } from "@/types/agent";
+import type { ActivityLogEntry, AgentDecisionTrace, EquityPoint, PaperSession, PaperTrade } from "@/types/agent";
 
 export default function PaperSessionDetailPage() {
   const params = useParams<{ id: string }>();
@@ -21,6 +21,10 @@ export default function PaperSessionDetailPage() {
   const [equityCurve, setEquityCurve] = useState<EquityPoint[]>([]);
   const [trades, setTrades] = useState<PaperTrade[]>([]);
   const [activity, setActivity] = useState<ActivityLogEntry[]>([]);
+  const [traces, setTraces] = useState<AgentDecisionTrace[]>([]);
+  const [statusOverride, setStatusOverride] = useState<{ status: PaperSession["status"]; error?: string | null } | null>(
+    null,
+  );
   const [stopping, setStopping] = useState(false);
 
   useEffect(() => {
@@ -28,6 +32,8 @@ export default function PaperSessionDetailPage() {
       setEquityCurve(session.equity_curve || []);
       setTrades(session.trades || []);
       setActivity(session.activity_log || []);
+      setTraces([...(session.traces || [])].reverse());
+      setStatusOverride(null);
     }
   }, [session]);
 
@@ -38,16 +44,22 @@ export default function PaperSessionDetailPage() {
     const onEquity = (point: EquityPoint) => setEquityCurve((prev) => [...prev, point].slice(-500));
     const onTrade = (trade: PaperTrade) => setTrades((prev) => [trade, ...prev].slice(0, 200));
     const onActivity = (entry: ActivityLogEntry) => setActivity((prev) => [entry, ...prev].slice(0, 200));
+    const onDecision = (trace: AgentDecisionTrace) => setTraces((prev) => [trace, ...prev].slice(0, 100));
+    const onStatus = (payload: { status: PaperSession["status"]; error?: string | null }) => setStatusOverride(payload);
 
     socket.on("paper_equity", onEquity);
     socket.on("paper_trade", onTrade);
     socket.on("paper_activity", onActivity);
+    socket.on("agent_decision", onDecision);
+    socket.on("session_status", onStatus);
 
     return () => {
       socket.emit("leave_session", { session_id: Number(sessionId) });
       socket.off("paper_equity", onEquity);
       socket.off("paper_trade", onTrade);
       socket.off("paper_activity", onActivity);
+      socket.off("agent_decision", onDecision);
+      socket.off("session_status", onStatus);
     };
   }, [sessionId, demoMode]);
 
@@ -68,24 +80,32 @@ export default function PaperSessionDetailPage() {
   const chartData = equityCurve.map((p) => ({ time: new Date(p.timestamp).toLocaleTimeString(), equity: p.equity }));
   const latestEquity = equityCurve[equityCurve.length - 1]?.equity ?? session.starting_capital;
   const pnl = latestEquity - session.starting_capital;
+  const effectiveStatus = statusOverride?.status ?? session.status;
+  const effectiveError = statusOverride?.error ?? session.error;
 
   return (
     <div className="space-y-6 pb-8">
       <PageHeader
         title={`Paper Session #${session.id}`}
-        description="PAPER / TESTNET only - Binance testnet order legs + simulated fills. No real funds are used."
+        description="GUARDED PAPER / TESTNET SANDBOX - Risk Guard envelope enforces position caps, cooldowns, and drawdown circuit breakers. No real funds are used."
         actions={
-          session.status === "running" ? (
+          effectiveStatus === "running" ? (
             <Button variant="destructive" onClick={stop} disabled={stopping}>
-              {stopping ? "Stopping..." : "Stop Agent"}
+              {stopping ? "Halting..." : "Kill Switch / Stop Agent"}
             </Button>
           ) : undefined
         }
       />
 
       <div className="mx-auto w-full max-w-8xl space-y-6 px-6 tablet:px-10 desktop:px-14">
+        {effectiveStatus === "halted_by_guard" && (
+          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-600 dark:text-rose-300">
+            Safety Circuit Breaker Tripped: {effectiveError || "Session halted automatically by Risk Guard."}
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-4 tablet:grid-cols-4">
-          <SummaryCard label="Status" value={session.status} />
+          <SummaryCard label="Status" value={effectiveStatus.replace(/_/g, " ")} />
           <SummaryCard label="Equity" value={`$${latestEquity.toFixed(2)}`} />
           <SummaryCard label="P&L" value={`${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)}`} accent={pnl >= 0} />
           <SummaryCard label="Starting Capital" value={`$${session.starting_capital.toFixed(2)}`} />
@@ -153,6 +173,55 @@ export default function PaperSessionDetailPage() {
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-border bg-card">
+          <div className="border-b border-border p-4">
+            <h2 className="font-medium">Live agent reasoning &amp; guardrail audit feed</h2>
+          </div>
+          <div className="max-h-96 divide-y divide-border overflow-auto">
+            {traces.length === 0 && (
+              <p className="p-4 text-sm text-muted-foreground">
+                No agent decision traces yet (wire an Agent block + Risk Guard to stream live reasoning).
+              </p>
+            )}
+            {traces.map((tr, idx) => (
+              <div key={`${tr.id}-${idx}`} className="p-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800 dark:bg-violet-950 dark:text-violet-200">
+                      {tr.agent_role}
+                    </span>
+                    <span className="font-medium uppercase">{tr.decision.action}</span>
+                    {tr.decision.confidence !== undefined && (
+                      <span className="text-xs text-muted-foreground">
+                        {(tr.decision.confidence * 100).toFixed(0)}% conf
+                      </span>
+                    )}
+                    <span className="text-xs text-muted-foreground">
+                      {tr.tool_calls.length} tools · {tr.latency_ms.toFixed(1)} ms
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {tr.guard_status !== "none" && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                          tr.guard_status === "approved"
+                            ? "bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300"
+                            : "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
+                        }`}
+                      >
+                        {tr.guard_status}
+                      </span>
+                    )}
+                    <span className="text-xs text-muted-foreground">{new Date(tr.timestamp).toLocaleTimeString()}</span>
+                  </div>
+                </div>
+                {tr.decision.rationale && <p className="mt-1 text-xs text-muted-foreground">{tr.decision.rationale}</p>}
+                {tr.veto_reason && <p className="mt-1 text-xs text-rose-500">Veto: {tr.veto_reason}</p>}
+              </div>
+            ))}
           </div>
         </div>
       </div>

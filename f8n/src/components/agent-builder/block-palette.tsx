@@ -6,11 +6,13 @@ import type { BlockCategory, BlockSpec } from "@/types/agent";
 const CATEGORY_LABELS: Record<BlockCategory, string> = {
   source: "Sources",
   indicator: "Indicators",
+  agent: "Agents (LLM / Tools)",
   logic: "Logic",
+  safety: "Safety Envelope",
   action: "Actions",
 };
 
-const CATEGORY_ORDER: BlockCategory[] = ["source", "indicator", "logic", "action"];
+const CATEGORY_ORDER: BlockCategory[] = ["source", "indicator", "agent", "logic", "safety", "action"];
 
 export function BlockPalette({ blocks, onAdd }: { blocks: BlockSpec[]; onAdd: (spec: BlockSpec) => void }) {
   return (

@@ -14,7 +14,9 @@ export type BlockNode = Node<BlockNodeData, "block">;
 const CATEGORY_STYLES: Record<string, string> = {
   source: "border-l-blue-500",
   indicator: "border-l-purple-500",
+  agent: "border-l-violet-500",
   logic: "border-l-amber-500",
+  safety: "border-l-rose-500",
   action: "border-l-green-500",
 };
 

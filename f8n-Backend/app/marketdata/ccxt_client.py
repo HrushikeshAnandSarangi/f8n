@@ -3,20 +3,24 @@ goes through here - adding a new one is adding its id to SUPPORTED_EXCHANGES, no
 rewrite of any strategy/graph/engine code.
 """
 
+import threading
+
 SUPPORTED_EXCHANGES = ["binance", "kraken", "coinbase", "kucoin", "bybit"]
 
 _exchange_cache = {}
+_exchange_lock = threading.Lock()
 
 
 def get_exchange(exchange_id: str):
     if exchange_id not in SUPPORTED_EXCHANGES:
         raise ValueError(f"Unsupported exchange: {exchange_id}")
-    if exchange_id not in _exchange_cache:
-        import ccxt
+    with _exchange_lock:
+        if exchange_id not in _exchange_cache:
+            import ccxt
 
-        exchange_class = getattr(ccxt, exchange_id)
-        _exchange_cache[exchange_id] = exchange_class({"enableRateLimit": True})
-    return _exchange_cache[exchange_id]
+            exchange_class = getattr(ccxt, exchange_id)
+            _exchange_cache[exchange_id] = exchange_class({"enableRateLimit": True})
+        return _exchange_cache[exchange_id]
 
 
 def fetch_ticker_price(exchange_id: str, symbol: str) -> float:

@@ -84,6 +84,14 @@ def test_portfolio_rejects_buy_beyond_available_cash():
     assert result is None
     assert portfolio.cash == 50.0
 
+    # Exact cash == cost + fee succeeds, while cash == cost (short by fee) is rejected.
+    exact = Portfolio(starting_capital=101.0)
+    assert exact.apply_buy("binance", "BTC/USDT", price=100.0, quantity=1.0, fee_pct=0.01) == {"fee": 1.0, "pnl": None}
+    assert exact.cash == 0.0
+
+    short_by_fee = Portfolio(starting_capital=100.0)
+    assert short_by_fee.apply_buy("binance", "BTC/USDT", price=100.0, quantity=1.0, fee_pct=0.01) is None
+
 
 def test_portfolio_rejects_sell_beyond_held_position():
     portfolio = Portfolio(starting_capital=1000.0)

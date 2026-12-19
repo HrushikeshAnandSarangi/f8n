@@ -31,9 +31,10 @@ def create_app(config_name=None, config_overrides=None):
     cors.init_app(app, resources={r"/api/*": {"origins": app.config["CORS_ORIGINS"]}})
     socketio.init_app(app)
 
-    from . import models  # noqa: F401  registers all models with SQLAlchemy's metadata
-    from . import blocks  # noqa: F401  registers all block types with the block registry
-
+    from . import (
+        blocks,  # noqa: F401  registers all block types with the block registry
+        models,  # noqa: F401  registers all models with SQLAlchemy's metadata
+    )
     from .api.backtests import backtests_bp
     from .api.blocks import blocks_bp
     from .api.leaderboard import leaderboard_bp
@@ -52,4 +53,38 @@ def create_app(config_name=None, config_overrides=None):
     def health():
         return jsonify({"status": "ok"})
 
+    if not app.config.get("TESTING"):
+        _reconcile_orphaned_jobs(app)
+
     return app
+
+
+def _reconcile_orphaned_jobs(app):
+    """Mark leftover running/pending jobs from a previous crashed/restarted process."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+
+    from .models.backtest import BacktestRun
+    from .models.paper_trading import PaperSession
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with app.app_context():
+        try:
+            stale_runs = BacktestRun.query.filter(BacktestRun.status.in_(["pending", "running"])).all()
+            for run in stale_runs:
+                run.status = "failed"
+                run.error = "Interrupted by server restart"
+                run.finished_at = now
+
+            stale_sessions = PaperSession.query.filter_by(status="running").all()
+            for session in stale_sessions:
+                session.status = "stopped"
+                session.error = "Interrupted by server restart"
+                session.stopped_at = now
+
+            if stale_runs or stale_sessions:
+                db.session.commit()
+        except (OperationalError, ProgrammingError):
+            # Database tables may not exist yet before `flask db upgrade`.
+            db.session.rollback()

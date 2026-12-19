@@ -2,6 +2,7 @@ import type { BlockSpec } from "@/types/agent";
 
 const SUPPORTED_EXCHANGES = ["binance", "kraken", "coinbase", "kucoin", "bybit"];
 const OPERATORS = [">", ">=", "<", "<="];
+const AGENT_PROVIDERS = ["auto", "openrouter", "openai_compatible", "deterministic"];
 
 /**
  * Mirrors the real backend's block registry (f8n-Backend/app/blocks/*.py) field-for-
@@ -161,6 +162,159 @@ export const DEMO_BLOCKS: BlockSpec[] = [
     config_schema: { type: "object", properties: { label: { type: "string", default: "note" } } },
     inputs: [{ name: "message", label: "Message", data_type: "object" }],
     outputs: [],
+    poll_interval_seconds: null,
+  },
+  {
+    type: "agent.llm_trader",
+    category: "agent",
+    label: "LLM Trader Agent",
+    description:
+      "Tool-calling LLM agent (OpenRouter / OpenAI-compatible / deterministic) that inspects market & portfolio state before proposing a trade.",
+    config_schema: {
+      type: "object",
+      properties: {
+        provider: { type: "string", enum: AGENT_PROVIDERS, default: "auto" },
+        model: { type: "string", default: "openai/gpt-4o-mini" },
+        exchange: { type: "string", default: "binance" },
+        symbol: { type: "string", default: "BTC/USDT" },
+        quantity: { type: "number", default: 0.01 },
+        decision_cadence_seconds: { type: "number", default: 60 },
+        require_tool_verification: { type: "boolean", default: true },
+        system_prompt: {
+          type: "string",
+          default: "Inspect prices and portfolio state using tools before submitting a buy, sell, or hold decision.",
+        },
+      },
+      required: ["exchange", "symbol", "quantity"],
+    },
+    inputs: [{ name: "signal_value", label: "Signal Value", data_type: "number" }],
+    outputs: [
+      { name: "signal", label: "Proposal", data_type: "object" },
+      { name: "buy_trigger", label: "Buy Trigger", data_type: "boolean" },
+      { name: "sell_trigger", label: "Sell Trigger", data_type: "boolean" },
+      { name: "confidence", label: "Confidence", data_type: "number" },
+    ],
+    poll_interval_seconds: null,
+  },
+  {
+    type: "agent.market_analyst",
+    category: "agent",
+    label: "Market Analyst Agent",
+    description: "Specialist agent that calls price/spread tools across exchanges and emits a structured market thesis.",
+    config_schema: {
+      type: "object",
+      properties: {
+        provider: { type: "string", enum: AGENT_PROVIDERS, default: "auto" },
+        model: { type: "string", default: "openai/gpt-4o-mini" },
+        exchange: { type: "string", default: "binance" },
+        compare_exchange: { type: "string", default: "kraken" },
+        symbol: { type: "string", default: "BTC/USDT" },
+        quantity: { type: "number", default: 0.01 },
+        spread_threshold: { type: "number", default: 0.4 },
+        decision_cadence_seconds: { type: "number", default: 60 },
+      },
+      required: ["exchange", "compare_exchange", "symbol"],
+    },
+    inputs: [],
+    outputs: [
+      { name: "thesis", label: "Market Thesis", data_type: "object" },
+      { name: "confidence", label: "Confidence", data_type: "number" },
+    ],
+    poll_interval_seconds: null,
+  },
+  {
+    type: "agent.sentiment_analyst",
+    category: "agent",
+    label: "Sentiment Analyst Agent",
+    description: "Specialist agent that inspects Reddit & news sentiment via tools and emits a structured sentiment thesis.",
+    config_schema: {
+      type: "object",
+      properties: {
+        provider: { type: "string", enum: AGENT_PROVIDERS, default: "auto" },
+        model: { type: "string", default: "openai/gpt-4o-mini" },
+        ticker: { type: "string", default: "BTC-USD" },
+        exchange: { type: "string", default: "binance" },
+        symbol: { type: "string", default: "BTC/USDT" },
+        quantity: { type: "number", default: 0.01 },
+        sentiment_threshold: { type: "number", default: 15 },
+        decision_cadence_seconds: { type: "number", default: 300 },
+      },
+      required: ["ticker", "exchange", "symbol"],
+    },
+    inputs: [],
+    outputs: [
+      { name: "thesis", label: "Sentiment Thesis", data_type: "object" },
+      { name: "confidence", label: "Confidence", data_type: "number" },
+    ],
+    poll_interval_seconds: null,
+  },
+  {
+    type: "agent.coordinator",
+    category: "agent",
+    label: "Coordinator Agent",
+    description:
+      "Orchestrator agent that reconciles upstream Market & Sentiment theses with portfolio state before proposing an action.",
+    config_schema: {
+      type: "object",
+      properties: {
+        provider: { type: "string", enum: AGENT_PROVIDERS, default: "auto" },
+        model: { type: "string", default: "openai/gpt-4o-mini" },
+        exchange: { type: "string", default: "binance" },
+        symbol: { type: "string", default: "BTC/USDT" },
+        quantity: { type: "number", default: 0.01 },
+        decision_cadence_seconds: { type: "number", default: 60 },
+        require_tool_verification: { type: "boolean", default: true },
+      },
+      required: ["exchange", "symbol", "quantity"],
+    },
+    inputs: [
+      { name: "thesis_a", label: "Thesis A", data_type: "object" },
+      { name: "thesis_b", label: "Thesis B", data_type: "object" },
+    ],
+    outputs: [
+      { name: "signal", label: "Proposal", data_type: "object" },
+      { name: "buy_trigger", label: "Buy Trigger", data_type: "boolean" },
+      { name: "sell_trigger", label: "Sell Trigger", data_type: "boolean" },
+      { name: "confidence", label: "Confidence", data_type: "number" },
+    ],
+    poll_interval_seconds: null,
+  },
+  {
+    type: "safety.risk_guard",
+    category: "safety",
+    label: "Risk Guard",
+    description:
+      "Safety envelope that vetoes agent proposals violating confidence, cooldown, position cap, or drawdown circuit-breaker limits.",
+    config_schema: {
+      type: "object",
+      properties: {
+        min_confidence: { type: "number", default: 0.6 },
+        cooldown_seconds: { type: "number", default: 60 },
+        max_position_qty: { type: "number", default: 0.1 },
+        max_order_notional_pct: { type: "number", default: 0.25 },
+        max_drawdown_pct: { type: "number", default: 10.0 },
+      },
+    },
+    inputs: [{ name: "signal", label: "Proposal", data_type: "object" }],
+    outputs: [
+      { name: "buy_trigger", label: "Safe Buy", data_type: "boolean" },
+      { name: "sell_trigger", label: "Safe Sell", data_type: "boolean" },
+      { name: "vetoed", label: "Vetoed", data_type: "boolean" },
+    ],
+    poll_interval_seconds: null,
+  },
+  {
+    type: "safety.cooldown",
+    category: "safety",
+    label: "Cooldown",
+    description: "Prevents a boolean trigger from firing more than once within cooldown_seconds.",
+    config_schema: {
+      type: "object",
+      properties: { cooldown_seconds: { type: "number", default: 60 } },
+      required: ["cooldown_seconds"],
+    },
+    inputs: [{ name: "trigger", label: "Trigger", data_type: "boolean" }],
+    outputs: [{ name: "allowed", label: "Allowed", data_type: "boolean" }],
     poll_interval_seconds: null,
   },
 ];

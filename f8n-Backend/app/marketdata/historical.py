@@ -10,12 +10,28 @@ from .ccxt_client import get_exchange
 _TIMEFRAME_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000}
 
 
+def to_utc_naive(dt: datetime) -> datetime:
+    """Normalize any naive or tz-aware datetime to a UTC naive datetime."""
+    if dt.tzinfo is None:
+        return dt
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def to_utc_epoch_ms(dt: datetime) -> int:
+    """Convert a naive (assumed UTC) or tz-aware datetime to UTC epoch milliseconds."""
+    aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    return int(aware.timestamp() * 1000)
+
+
 def fetch_and_cache_ohlcv(exchange_id, symbol, timeframe, start, end):
     """Paginates ccxt's fetch_ohlcv across [start, end] and upserts bars into
     OHLCVCache, so repeat backtests over the same window don't re-hit the exchange."""
+    start = to_utc_naive(start)
+    end = to_utc_naive(end)
+
     exchange = get_exchange(exchange_id)
-    since = int(start.timestamp() * 1000)
-    end_ms = int(end.timestamp() * 1000)
+    since = to_utc_epoch_ms(start)
+    end_ms = to_utc_epoch_ms(end)
     step_ms = _TIMEFRAME_MS.get(timeframe, 60_000)
 
     existing = {
@@ -60,6 +76,8 @@ def fetch_and_cache_ohlcv(exchange_id, symbol, timeframe, start, end):
 def get_ohlcv_frame(exchange, symbol, timeframe, start, end) -> pd.Series:
     """Returns a close-price series (indexed by timestamp) for [start, end], fetching
     and caching from the exchange first."""
+    start = to_utc_naive(start)
+    end = to_utc_naive(end)
     fetch_and_cache_ohlcv(exchange, symbol, timeframe, start, end)
 
     rows = (
@@ -82,6 +100,8 @@ def get_cached_candles(exchange, symbol, timeframe, start, end):
     """Reads back the OHLC bars a backtest run already cached for its own window -
     used by GET /api/backtests/<id>/candles to chart price without re-hitting the
     exchange. Returns [] if the run hasn't populated the cache yet (still pending)."""
+    start = to_utc_naive(start)
+    end = to_utc_naive(end)
     rows = (
         OHLCVCache.query.filter(
             OHLCVCache.exchange == exchange,

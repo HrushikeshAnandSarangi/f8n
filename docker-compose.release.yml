@@ -1,0 +1,45 @@
+# Deploy the released v1.0.0 backend Docker package directly with PostgreSQL:
+#   docker compose -f docker-compose.release.yml up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: f8n
+      POSTGRES_USER: f8n
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-f8n}
+    volumes:
+      - f8n_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U f8n"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    image: ghcr.io/hrushikeshanandsarangi/f8n-backend:${F8N_VERSION:-1.0.0}
+    restart: unless-stopped
+    environment:
+      PORT: 8000
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      DATABASE_URL: postgresql://f8n:${POSTGRES_PASSWORD:-f8n}@postgres:5432/f8n
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openai/gpt-4o-mini}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      BINANCE_TESTNET_API_KEY: ${BINANCE_TESTNET_API_KEY:-}
+      BINANCE_TESTNET_SECRET: ${BINANCE_TESTNET_SECRET:-}
+      REDDIT_CLIENT_ID: ${REDDIT_CLIENT_ID:-}
+      REDDIT_CLIENT_SECRET: ${REDDIT_CLIENT_SECRET:-}
+      CRYPTOPANIC_API_KEY: ${CRYPTOPANIC_API_KEY:-}
+    ports:
+      - "${PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  f8n_postgres_data:
