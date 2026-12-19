@@ -1,17 +1,18 @@
 # Deploy the released v1.0.0 backend Docker package directly with PostgreSQL:
+#   cp f8n-Backend/.env.example .env   # fill in POSTGRES_PASSWORD, SECRET_KEY, etc.
 #   docker compose -f docker-compose.release.yml up -d
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: f8n
-      POSTGRES_USER: f8n
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-f8n}
+      POSTGRES_DB: ${POSTGRES_DB:-f8n}
+      POSTGRES_USER: ${POSTGRES_USER:-f8n}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in environment or .env}
     volumes:
       - f8n_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U f8n"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-f8n}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -21,8 +22,8 @@ services:
     restart: unless-stopped
     environment:
       PORT: 8000
-      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
-      DATABASE_URL: postgresql://f8n:${POSTGRES_PASSWORD:-f8n}@postgres:5432/f8n
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in environment or .env}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-f8n}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in environment or .env}@postgres:5432/${POSTGRES_DB:-f8n}
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
       LLM_PROVIDER: ${LLM_PROVIDER:-auto}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}

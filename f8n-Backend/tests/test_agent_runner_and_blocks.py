@@ -73,7 +73,7 @@ def test_run_tool_calling_agent_with_mocked_openrouter_loop():
     )
 
     result = run_tool_calling_agent(
-        config={"provider": "openrouter", "openrouter_api_key": "test-key", "model": "anthropic/claude-3.5-sonnet"},
+        config={"provider": "openrouter", "openrouter_api_key": "placeholder", "model": "anthropic/claude-3.5-sonnet"},
         inputs={},
         ctx=ctx,
         role="trader",

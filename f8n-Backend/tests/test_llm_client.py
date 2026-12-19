@@ -18,16 +18,16 @@ def test_resolve_llm_config_auto_prefers_openrouter_over_generic():
     cfg = resolve_llm_config(
         config=None,
         env={
-            "OPENROUTER_API_KEY": "or-key-123",
+            "OPENROUTER_API_KEY": "placeholder",
             "OPENROUTER_MODEL": "anthropic/claude-3.5-sonnet",
             "OPENROUTER_SITE_URL": "https://f8n.example",
             "OPENROUTER_APP_NAME": "f8n-app",
             "OPENROUTER_FALLBACK_MODELS": "openai/gpt-4o-mini, meta-llama/llama-3.3-70b-instruct",
-            "LLM_API_KEY": "generic-key",
+            "LLM_API_KEY": "placeholder_2",
         },
     )
     assert cfg.provider == "openrouter"
-    assert cfg.api_key == "or-key-123"
+    assert cfg.api_key == "placeholder"
     assert cfg.base_url == OPENROUTER_BASE_URL
     assert cfg.model == "anthropic/claude-3.5-sonnet"
     assert cfg.site_url == "https://f8n.example"
@@ -154,7 +154,7 @@ def test_llm_client_complete_and_error_guards():
 
     fake_sdk = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
     client = LLMClient(
-        LLMConfig(provider="openrouter", api_key="or-123", base_url=OPENROUTER_BASE_URL, model="openai/gpt-4o-mini"),
+        LLMConfig(provider="openrouter", api_key="placeholder", base_url=OPENROUTER_BASE_URL, model="openai/gpt-4o-mini"),
         client_factory=lambda _cfg: fake_sdk,
     )
     resp = client.complete([{"role": "user", "content": "ping"}], tools=[])

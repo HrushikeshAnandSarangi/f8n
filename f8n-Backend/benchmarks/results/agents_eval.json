@@ -1,0 +1,74 @@
+{
+  "orchestration_vs_rule": [
+    {
+      "scenario": "rule_5_node",
+      "nodes": 5,
+      "iterations": 500,
+      "ticks_per_sec": 4601.5,
+      "mean_ms": 0.2154,
+      "p95_ms": 0.3859,
+      "traces_recorded": 0
+    },
+    {
+      "scenario": "multi_agent_unguarded_every_tick",
+      "nodes": 6,
+      "iterations": 500,
+      "ticks_per_sec": 921.5,
+      "mean_ms": 1.0828,
+      "p95_ms": 1.6701,
+      "traces_recorded": 1500
+    },
+    {
+      "scenario": "multi_agent_cadence_300s_guarded",
+      "nodes": 6,
+      "iterations": 500,
+      "ticks_per_sec": 3993.0,
+      "mean_ms": 0.2488,
+      "p95_ms": 1.097,
+      "traces_recorded": 288
+    }
+  ],
+  "behavioral_backtest_replay": [
+    {
+      "window": "1_day_1m_bars",
+      "bars": 1440,
+      "wall_ms": 652.4,
+      "bars_per_sec": 2207.2,
+      "trades_executed": 166,
+      "decisions_evaluated": 864,
+      "vetoes": 0
+    },
+    {
+      "window": "7_days_1m_bars",
+      "bars": 10080,
+      "wall_ms": 4312.12,
+      "bars_per_sec": 2337.6,
+      "trades_executed": 166,
+      "decisions_evaluated": 6048,
+      "vetoes": 0
+    }
+  ],
+  "graph_validation": [
+    {
+      "nodes": 6,
+      "edges": 5,
+      "iterations": 500,
+      "mean_ms": 0.0292,
+      "validations_per_sec": 34285.6
+    },
+    {
+      "nodes": 60,
+      "edges": 50,
+      "iterations": 500,
+      "mean_ms": 0.2618,
+      "validations_per_sec": 3819.9
+    },
+    {
+      "nodes": 300,
+      "edges": 250,
+      "iterations": 500,
+      "mean_ms": 1.3335,
+      "validations_per_sec": 749.9
+    }
+  ]
+}

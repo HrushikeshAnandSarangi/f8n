@@ -27,7 +27,7 @@ def test_fetch_cryptopanic_and_yahoo_handle_missing_keys_and_errors(monkeypatch)
     monkeypatch.delenv("CRYPTOPANIC_API_KEY", raising=False)
     assert fetch_cryptopanic_news("BTC-USD") == []
 
-    monkeypatch.setenv("CRYPTOPANIC_API_KEY", "cp-key")
+    monkeypatch.setenv("CRYPTOPANIC_API_KEY", "placeholder")
     fake_resp = SimpleNamespace(
         raise_for_status=lambda: None,
         json=lambda: {"results": [{"title": "BTC breaks out"}, {"title": ""}]},

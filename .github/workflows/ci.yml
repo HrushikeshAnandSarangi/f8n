@@ -199,10 +199,10 @@ jobs:
             ### Quick Deploy Backend Directly
             ```bash
             docker run -d -p 8000:8000 \
-              -e SECRET_KEY=replace-me \
-              -e DATABASE_URL=postgresql://user:pass@host:5432/f8n \
-              -e CORS_ORIGINS=https://your-frontend.vercel.app \
-              -e OPENROUTER_API_KEY=sk-or-... \
+              -e SECRET_KEY="<your-flask-secret-key>" \
+              -e DATABASE_URL="postgresql://<db-user>:<db-password>@<db-host>:5432/f8n" \
+              -e CORS_ORIGINS="https://your-frontend.vercel.app" \
+              -e OPENROUTER_API_KEY="<your-openrouter-api-key>" \
               ghcr.io/${{ steps.vars.outputs.owner }}/f8n-backend:${{ steps.vars.outputs.tag }}
             ```
             Database migrations (`flask db upgrade`) run automatically on container startup.
