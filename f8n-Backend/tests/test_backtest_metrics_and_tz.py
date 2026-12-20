@@ -6,10 +6,15 @@ import pytest
 
 from app.api.backtests import parse_iso_utc_naive
 from app.backtest.metrics import (
+    _calmar_ratio,
     _period_returns,
+    _profit_factor_and_expectancy,
     _sharpe_ratio,
+    _sortino_ratio,
+    _tail_risk_metrics,
     compute_behavior_metrics,
     compute_buy_and_hold_return_pct,
+    compute_counterfactual_veto_precision,
     compute_summary,
 )
 from app.backtest.runner import _execute, exchange_symbol_pairs
@@ -182,3 +187,58 @@ def test_run_backtest_handles_happy_and_failure_paths(app, monkeypatch):
     client = app.test_client()
     assert client.get("/api/backtests").status_code == 200
     assert client.get(f"/api/backtests/{run.id}").status_code == 200
+
+
+def test_quant_risk_and_counterfactual_veto_precision_functions():
+    # Sortino, Calmar, Profit Factor, Expectancy, Tail Risk
+    returns = [0.02, -0.01, 0.03, -0.04, 0.01]
+    assert _sortino_ratio(returns) > 0
+    assert _sortino_ratio([0.01, 0.02]) == 0.0  # zero downside deviation
+    assert _calmar_ratio(10.0, 2.5, num_bars=100, periods_per_year=525_600) == 4.0
+    assert _calmar_ratio(10.0, 0.0) == 0.0
+
+    mixed = [SimpleNamespace(pnl=50.0), SimpleNamespace(pnl=-25.0), SimpleNamespace(pnl=50.0)]
+    pf = _profit_factor_and_expectancy(mixed)
+    assert pf["profit_factor"] == 4.0
+    assert pf["payoff_ratio"] == 2.0
+    assert pf["expectancy"] == pytest.approx(25.0, abs=0.01)
+
+    wins_only = _profit_factor_and_expectancy([SimpleNamespace(pnl=10.0)])
+    assert wins_only["profit_factor"] is None
+
+    tail = _tail_risk_metrics(returns)
+    assert tail["var_95_pct"] == -4.0
+    assert tail["cvar_95_pct"] == -4.0
+
+    # Counterfactual veto precision: 1 beneficial buy veto (price fell) + 1 missed buy veto (price rose)
+    t0 = datetime(2025, 1, 1, 0, 0)
+    times = [t0 + timedelta(minutes=i) for i in range(40)]
+    prices = [100.0] * 10 + [90.0] * 15 + [110.0] * 15
+    frames = {("binance", "BTC/USDT"): pd.Series(prices, index=times)}
+
+    traces = [
+        {
+            "timestamp": times[2],  # p_now=100 -> p_future(t17)=90 -> beneficial veto
+            "decision": {"action": "buy", "exchange": "binance", "symbol": "BTC/USDT", "confidence": 0.4},
+            "tool_calls": [{"name": "get_price_quote", "ok": True}],
+            "guard_status": "vetoed",
+            "first_pass_schema_ok": True,
+            "total_tokens": 120,
+        },
+        {
+            "timestamp": times[20],  # p_now=90 -> p_future(t35)=110 -> non-beneficial veto
+            "decision": {"action": "buy", "exchange": "binance", "symbol": "BTC/USDT", "confidence": 0.5},
+            "tool_calls": [],
+            "guard_status": "vetoed",
+            "first_pass_schema_ok": False,
+            "total_tokens": 80,
+        },
+    ]
+    cf = compute_counterfactual_veto_precision(traces, frames, horizon_bars=15)
+    assert cf == {"evaluated_vetoes": 2, "beneficial_vetoes": 1, "veto_precision_pct": 50.0}
+
+    beh = compute_behavior_metrics(traces, price_frames=frames)
+    assert beh["tool_grounding_rate_pct"] == 50.0
+    assert beh["first_pass_schema_rate_pct"] == 50.0
+    assert beh["total_tokens"] == 200
+    assert beh["veto_precision_pct"] == 50.0

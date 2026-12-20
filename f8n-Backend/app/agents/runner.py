@@ -20,6 +20,8 @@ class AgentRunResult:
     invalid_action: bool = False
     error: str | None = None
     latency_ms: float = 0.0
+    total_tokens: int = 0
+    first_pass_schema_ok: bool = True
 
     def to_trace_dict(self, node_id: str, agent_role: str) -> dict[str, Any]:
         return {
@@ -32,6 +34,8 @@ class AgentRunResult:
             "invalid_action": self.invalid_action,
             "error": self.error,
             "latency_ms": round(self.latency_ms, 3),
+            "total_tokens": self.total_tokens,
+            "first_pass_schema_ok": self.first_pass_schema_ok,
         }
 
 
@@ -214,10 +218,15 @@ def run_tool_calling_agent(
     client = LLMClient(llm_cfg, client_factory=client_factory)
     messages = build_agent_messages(cfg_dict, in_dict, role=role)
     error_msg: str | None = None
+    total_tokens = 0
+    used_prose_fallback = False
 
     try:
         for _ in range(max_steps):
             resp = client.complete(messages, tools=TOOL_SCHEMAS, temperature=temperature)
+            total_tokens += int((resp.usage or {}).get("total_tokens", 0))
+            if resp.used_prose_fallback:
+                used_prose_fallback = True
             if not resp.tool_calls:
                 messages.append({"role": "assistant", "content": resp.content or ""})
                 messages.append(
@@ -264,6 +273,8 @@ def run_tool_calling_agent(
             invalid_action=True,
             error=error_msg,
             latency_ms=elapsed_ms,
+            total_tokens=total_tokens,
+            first_pass_schema_ok=False,
         )
 
     return AgentRunResult(
@@ -274,4 +285,6 @@ def run_tool_calling_agent(
         invalid_action=toolbox.invalid_calls > 0,
         error=error_msg,
         latency_ms=elapsed_ms,
+        total_tokens=total_tokens,
+        first_pass_schema_ok=(toolbox.invalid_calls == 0 and not used_prose_fallback),
     )

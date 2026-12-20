@@ -35,6 +35,7 @@ class LLMResponse:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     raw_model: str = ""
     usage: dict[str, int] = field(default_factory=dict)
+    used_prose_fallback: bool = False
 
 
 def _clean_str(value: Any) -> str:
@@ -176,8 +177,8 @@ def extract_json_tool_calls(text: str | None) -> list[dict[str, Any]]:
     return parsed_calls
 
 
-def parse_assistant_message(message: Any) -> tuple[str | None, list[dict[str, Any]]]:
-    """Normalize either an OpenAI SDK ChatCompletionMessage or a plain dict."""
+def parse_assistant_message_with_meta(message: Any) -> tuple[str | None, list[dict[str, Any]], bool]:
+    """Normalize an OpenAI SDK ChatCompletionMessage or dict and report if prose JSON fallback was used."""
     if isinstance(message, dict):
         content = message.get("content")
         raw_calls = message.get("tool_calls") or []
@@ -211,9 +212,17 @@ def parse_assistant_message(message: Any) -> tuple[str | None, list[dict[str, An
         if name:
             tool_calls.append({"id": tc_id, "name": name, "arguments": args})
 
+    used_prose_fallback = False
     if not tool_calls and content:
         tool_calls = extract_json_tool_calls(content)
+        used_prose_fallback = bool(tool_calls)
 
+    return content, tool_calls, used_prose_fallback
+
+
+def parse_assistant_message(message: Any) -> tuple[str | None, list[dict[str, Any]]]:
+    """Normalize either an OpenAI SDK ChatCompletionMessage or a plain dict."""
+    content, tool_calls, _ = parse_assistant_message_with_meta(message)
     return content, tool_calls
 
 
@@ -266,7 +275,7 @@ class LLMClient:
 
         choice = resp.choices[0] if not isinstance(resp, dict) else resp["choices"][0]
         message = choice.message if not isinstance(choice, dict) else choice["message"]
-        content, tool_calls = parse_assistant_message(message)
+        content, tool_calls, used_prose_fallback = parse_assistant_message_with_meta(message)
 
         usage_obj = getattr(resp, "usage", None) if not isinstance(resp, dict) else resp.get("usage")
         usage: dict[str, int] = {}
@@ -285,4 +294,5 @@ class LLMClient:
             tool_calls=tool_calls,
             raw_model=str(raw_model or self.config.model),
             usage=usage,
+            used_prose_fallback=used_prose_fallback,
         )

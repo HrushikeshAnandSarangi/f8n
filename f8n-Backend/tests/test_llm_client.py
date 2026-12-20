@@ -120,6 +120,13 @@ def test_parse_assistant_message_handles_sdk_objects_and_dicts():
         }
     ]
 
+    from app.agents.llm_client import parse_assistant_message_with_meta
+
+    prose_msg = {"content": '```json\n{"tool": "get_portfolio_state", "arguments": {}}\n```', "tool_calls": []}
+    _, prose_calls, used_fallback = parse_assistant_message_with_meta(prose_msg)
+    assert len(prose_calls) == 1
+    assert used_fallback is True
+
     dict_msg = {"content": "hello", "tool_calls": [{"id": "c2", "function": {"name": "x", "arguments": "bad-json"}}]}
     _, bad_calls = parse_assistant_message(dict_msg)
     assert bad_calls[0]["arguments"] == {"_raw": "bad-json"}

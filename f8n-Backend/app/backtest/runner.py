@@ -102,6 +102,7 @@ def _execute(run: BacktestRun):
         traces=ctx.traces,
         baseline_return_pct=baseline,
         halted_by_guard=ctx.halt_reason,
+        price_frames=frames,
     )
 
 

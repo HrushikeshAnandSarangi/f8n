@@ -63,6 +63,18 @@ export default function BacktestDetailPage() {
               <SummaryCard label="Total Fees" value={`$${run.summary.total_fees.toFixed(2)}`} />
               <SummaryCard label="Sharpe Ratio" value={run.summary.sharpe_ratio.toFixed(2)} />
               <SummaryCard
+                label="Sortino / Calmar"
+                value={`${(run.summary.sortino_ratio ?? 0).toFixed(2)} / ${(run.summary.calmar_ratio ?? 0).toFixed(2)}`}
+              />
+              <SummaryCard
+                label="Profit Factor / Exp"
+                value={`${run.summary.profit_factor != null ? run.summary.profit_factor.toFixed(2) : "∞"} / $${(run.summary.expectancy ?? 0).toFixed(2)}`}
+              />
+              <SummaryCard
+                label="95% CVaR (Tail)"
+                value={`${(run.summary.cvar_95_pct ?? 0).toFixed(3)}%`}
+              />
+              <SummaryCard
                 label="vs. Buy & Hold"
                 value={
                   run.summary.excess_return_pct !== undefined
@@ -75,27 +87,37 @@ export default function BacktestDetailPage() {
             {behavior && behavior.total_decisions > 0 && (
               <div className="rounded-lg border border-border bg-card p-4">
                 <div className="mb-3 flex items-center justify-between">
-                  <h2 className="font-medium">Agent behavior evaluation</h2>
+                  <h2 className="font-medium">Agent behavior &amp; safety evaluation</h2>
                   {behavior.halted_by_guard && (
                     <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-medium text-red-800 dark:bg-red-900 dark:text-red-200">
                       Halted by Guard: {behavior.halted_by_guard}
                     </span>
                   )}
                 </div>
-                <div className="grid grid-cols-2 gap-4 tablet:grid-cols-5">
+                <div className="grid grid-cols-2 gap-4 tablet:grid-cols-6">
                   <SummaryCard
                     label="Decisions (B/S/H)"
                     value={`${behavior.decision_counts.buy}/${behavior.decision_counts.sell}/${behavior.decision_counts.hold}`}
                   />
-                  <SummaryCard label="Tool Calls" value={String(behavior.total_tool_calls)} />
+                  <SummaryCard
+                    label="Tool Grounding"
+                    value={`${(behavior.tool_grounding_rate_pct ?? 100).toFixed(1)}%`}
+                  />
+                  <SummaryCard
+                    label="Schema Compliance"
+                    value={`${(behavior.first_pass_schema_rate_pct ?? 100).toFixed(1)}%`}
+                  />
                   <SummaryCard
                     label="Guard Veto Rate"
                     value={`${behavior.veto_rate_pct.toFixed(1)}% (${behavior.vetoed_trades}/${behavior.proposed_trades})`}
                   />
-                  <SummaryCard label="Invalid Action Rate" value={`${behavior.invalid_action_rate_pct.toFixed(1)}%`} />
                   <SummaryCard
-                    label="Avg Latency / Conf"
-                    value={`${behavior.avg_decision_latency_ms.toFixed(1)} ms · ${(behavior.avg_confidence * 100).toFixed(0)}%`}
+                    label="Veto Precision (CF)"
+                    value={`${(behavior.veto_precision_pct ?? 0).toFixed(1)}%`}
+                  />
+                  <SummaryCard
+                    label="Avg Conf / Invalid"
+                    value={`${(behavior.avg_confidence * 100).toFixed(0)}% · ${behavior.invalid_action_rate_pct.toFixed(1)}%`}
                   />
                 </div>
               </div>

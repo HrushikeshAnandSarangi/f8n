@@ -102,15 +102,22 @@ export interface AgentBehaviorSummary {
   total_decisions: number;
   decision_counts: { buy: number; sell: number; hold: number };
   total_tool_calls: number;
+  tool_grounding_rate_pct?: number;
+  first_pass_schema_rate_pct?: number;
   invalid_action_count: number;
   invalid_action_rate_pct: number;
   avg_decision_latency_ms: number;
   avg_confidence: number;
+  total_tokens?: number;
+  avg_tokens_per_decision?: number;
   proposed_trades: number;
   approved_trades: number;
   vetoed_trades: number;
   veto_rate_pct: number;
   veto_reasons: Record<string, number>;
+  counterfactual_vetoes_evaluated?: number;
+  beneficial_vetoes?: number;
+  veto_precision_pct?: number;
   halted_by_guard: string | null;
 }
 
@@ -122,7 +129,15 @@ export interface BacktestSummary {
   win_rate_pct: number;
   trade_count: number;
   total_fees: number;
+  fee_drag_pct?: number;
   sharpe_ratio: number;
+  sortino_ratio?: number;
+  calmar_ratio?: number;
+  profit_factor?: number | null;
+  expectancy?: number;
+  payoff_ratio?: number | null;
+  var_95_pct?: number;
+  cvar_95_pct?: number;
   buy_and_hold_return_pct?: number;
   excess_return_pct?: number;
   agent_behavior?: AgentBehaviorSummary;

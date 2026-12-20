@@ -1,74 +1,80 @@
-# f8n Benchmarks — Agentic Orchestration, Behavioral Replay & Verification
+# f8n Benchmarks — AI Engineer & Quant Analyst Evaluation
 
-This document measures the **v1.0.0** agentic orchestration, safety-envelope, graph validation, and behavioral backtest replay subsystems.
+This report evaluates **f8n** from an **AI Engineer** and **Quant Analyst** perspective: tool-use grounding, schema compliance, multi-agent coordination uplift, counterfactual guardrail veto precision, risk-adjusted returns (Sharpe, Sortino, Calmar, Profit Factor, Expectancy, 95% CVaR), and fee-friction sensitivity.
 
-> For lower-level engine dispatch, live `ccxt`/RSS network latency, and SQLite concurrent-session bottlenecks, see [`f8n-Backend/benchmarks/BENCHMARKS.md`](f8n-Backend/benchmarks/BENCHMARKS.md).
-
----
-
-## 1. Multi-Agent Orchestration & Safety Guard Overhead
-
-Compares a standard 5-node deterministic rule graph against a 6-node multi-agent pipeline (`MarketAnalyst` + `SentimentAnalyst` → `Coordinator` → `RiskGuard` → `PaperBuy` / `PaperSell`) running on [`GraphEngine`](f8n-Backend/app/graph/engine.py) with [`AgentToolbox`](f8n-Backend/app/agents/tools.py) and [`HistoricalContext`](f8n-Backend/app/graph/execution_context.py) (500 iterations after a 20-tick warmup, `deterministic` agent mode so tool-call execution and trace capture are isolated from remote LLM network latency):
-
-| Scenario | Nodes | Iterations | Ticks/sec | Mean (ms) | p95 (ms) | Traces Recorded |
-|---|---:|---:|---:|---:|---:|---:|
-| `rule_5_node` (Price + Spread + Threshold + Buy) | 5 | 500 | **4,601.5** | 0.2154 | 0.3859 | 0 |
-| `multi_agent_unguarded_every_tick` (0s cadence) | 6 | 500 | **921.5** | 1.0828 | 1.6701 | 1,500 |
-| `multi_agent_cadence_300s_guarded` (300s cadence) | 6 | 500 | **3,993.0** | 0.2488 | 1.0970 | 288 |
-
-**Key takeaway:** Tool-backed multi-agent orchestration + `RiskGuard` safety checks run in **~1.08 ms/tick** when re-evaluating every single tick, and **0.25 ms/tick** (**4.3×** faster) when decision cadence gating (`300s`) skips redundant LLM/agent invocations between intervals.
+> For systems/SDE performance benchmarks (graph engine dispatch latency, live `ccxt`/RSS network I/O, and SQLite concurrency scaling), see [`f8n-Backend/benchmarks/BENCHMARKS.md`](f8n-Backend/benchmarks/BENCHMARKS.md).
 
 ---
 
-## 2. End-to-End Behavioral Backtest Replay Throughput
+## 1. Strategy Architecture Ablation (24h Multi-Regime Benchmark)
 
-Measures full simulation throughput (advancing `HistoricalContext`, executing the 6-node multi-agent + `RiskGuard` graph at 300s decision cadence, updating `Portfolio` fills/equity, and computing `compute_summary()` + `compute_behavior_metrics()` + `compute_buy_and_hold_return_pct()`):
+Evaluated over **1,440 1-minute bars** spanning two contrasting regimes — **Regime 1: Uptrend + Arbitrage Dislocations** (720 bars) followed by **Regime 2: Flash Crash + Noisy Chop** (720 bars) — at **10 bps (0.10%)** per-leg fee and `$10,000` starting paper capital ([`bench_quant_ai.py`](f8n-Backend/benchmarks/bench_quant_ai.py)):
 
-| Window | 1m Bars | Wall Time (ms) | Throughput (bars/sec) | Decisions Evaluated | Trades Executed |
-|---|---:|---:|---:|---:|---:|
-| `1_day_1m_bars` | 1,440 | **652.40** | **2,207.2** | 864 | 166 |
-| `7_days_1m_bars` | 10,080 | **4,312.12** | **2,337.6** | 6,048 | 166 |
+| Architecture | Total Return | vs. Buy & Hold | Max Drawdown | Sharpe | Sortino | Calmar | Profit Factor | Expectancy ($/trade) | 95% CVaR | Trades | Fee Drag |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Buy & Hold BTC** | -6.94% | 0.00% | 20.34% | -1.47 | -1.94 | -0.34 | 0.00 | $0.00 | -0.2439% | 0 | 0.00% |
+| **Rule Arbitrage (5-node)** | -6.36% | +0.58% | 18.59% | -1.49 | -1.96 | -0.34 | 0.00 | $0.00 | -0.2190% | 3 | 0.09% |
+| **Single Agent (Uncoordinated)** | -7.92% | -0.98% | 19.31% | -2.15 | -2.78 | -0.41 | 0.73 | -$6.83 | -0.2149% | 146 | 4.29% |
+| **Multi-Agent + Risk Guard** | **+11.61%** | **+18.55%** | **2.41%** | **8.08** | **14.55** | **4.81** | **∞ (100% win)** | **+$389.97** | **-0.0634%** | 6 | 0.19% |
 
-**Key takeaway:** A full 7-day 1-minute-resolution multi-agent behavioral backtest (10,080 bars, 6,048 recorded agent decision traces) completes in **~4.31 seconds** in-process.
-
----
-
-## 3. Graph DAG & Port-Type Validation Latency
-
-Measures [`validate_graph()`](f8n-Backend/app/graph/engine.py) (cycle detection + block lookup + input/output port `data_type` checking executed on `POST`/`PUT /api/strategies`) across 500 iterations:
-
-| Graph Size | Nodes | Edges | Mean (ms) | Validations/sec |
-|---|---:|---:|---:|---:|
-| 1 multi-agent pipeline | 6 | 5 | **0.0292** | **34,285.6** |
-| 10 pipelines | 60 | 50 | **0.2618** | **3,819.9** |
-| 50 pipelines | 300 | 250 | **1.3335** | **749.9** |
+**Quant & AI Takeaways:**
+- **Coordination eliminates noisy overtrading:** An uncoordinated single agent traded 146 times across choppy spreads, losing **-7.92%** with **4.29%** fee drag and **0.73** profit factor. Pairing `MarketAnalyst` + `SentimentAnalyst` with `Coordinator` + `RiskGuard` cut trade count to 6 high-conviction executions, delivering **+18.55% excess return** over Buy-and-Hold while reducing max drawdown by **8.4×** (`20.34%` → `2.41%`).
 
 ---
 
-## 4. Verification & Mutation Testing Quality
+## 2. Safe Autonomy Ablation — Guardrail Impact & Counterfactual Veto Precision
 
-Measured via `pytest --cov=app --cov-branch` and [`f8n-Backend/scripts/mutation_check.py`](f8n-Backend/scripts/mutation_check.py) (single-site AST operator/boundary mutations, `--max-per-file 8`):
+Isolated **Regime 2 (Flash Crash + Chop, 720 1m bars)** where passive Buy & Hold BTC lost **-20.05%**, comparing the **exact same `LLMTrader` agent** running **without** vs. **with** [`RiskGuardBlock`](f8n-Backend/app/blocks/safety.py) (`min_confidence=0.65`, `cooldown=600s`, `max_position_qty=0.10`, `max_drawdown_pct=3.5%`):
 
-| Suite / Module | Metric | Result |
-|---|---|---|
-| Backend unit & API suite (`pytest`) | Test cases / Branch+Stmt coverage | **71 passed**, **83.11%** |
-| `app/execution/portfolio.py` | Mutants killed | **8 / 8 (100%)** |
-| `app/agents/tools.py` | Mutants killed | **8 / 8 (100%)** |
-| `app/blocks/indicators.py` | Mutants killed | **7 / 7 (100%)** |
-| `app/blocks/logic.py` | Mutants killed | **6 / 6 (100%)** |
-| `app/blocks/safety.py` | Mutants killed | **7 / 8 (87.5%)** |
-| `app/backtest/metrics.py` | Mutants killed | **6 / 8 (75.0%)** |
-| **Overall AST Mutation Score** | **Total killed** | **42 / 45 (93.3%)** |
+| Configuration | Total Return | Max Drawdown | Fee Drag | 95% CVaR (Tail) | Trades Executed | Guard Vetoes | Counterfactual Veto Precision |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Unguarded Agent** | -7.76% | 7.76% | 4.23% | -0.0905% | 144 | 0 (0.0%) | N/A |
+| **Guarded Agent (`RiskGuard`)** | **-3.01%** | **3.01%** | **0.14%** | **-0.0042%** | **4** | **72 (50.0%)** | **58.33% (42/72 saved)** |
+
+**Safety & Autonomy Takeaways:**
+- Adding the deterministic `RiskGuard` safety envelope reduced crash drawdown by **61%** (`7.76%` → `3.01%`), cut tail risk (`95% CVaR`) by **95%** (`-0.0905%` → `-0.0042%`), and cut fee drag by **30×** (`4.23%` → `0.14%`).
+- **Counterfactual Veto Precision (`58.33%`):** Evaluated over the 15-bar forward horizon after each blocked trade, **42 of 72** vetoed proposals would have lost money if executed (71 blocked by cooldown, 1 by position cap).
+
+---
+
+## 3. AI Agent Protocol Compliance & Grounding
+
+Measured across all agent decision cycles in the Multi-Agent Guarded backtest (`864` decisions, `3,168` tool calls) and Crash Ablation (`144` decisions, `432` tool calls):
+
+| Metric | Multi-Agent Guarded (24h) | Crash Ablation (12h) | Definition |
+|---|---:|---:|---|
+| **Tool-Use Grounding Rate** | **100.0%** | **100.0%** | % of `buy`/`sell` decisions preceded by verified market/portfolio observation tool calls |
+| **First-Pass Schema Compliance** | **100.0%** | **100.0%** | % of tool/decision payloads passing JSON schema validation without prose fallback |
+| **Invalid / Hallucinated Action Rate** | **0.0%** | **0.0%** | % of cycles calling unknown tools, invalid args, or skipping observation verification |
+| **Mean Decision Confidence** | `0.5995` | `0.7650` | Average reported confidence across emitted decisions |
+
+> **Live OpenRouter Model Comparison:** Run `python -m benchmarks.bench_quant_ai --live-openrouter` with `OPENROUTER_API_KEY` set to evaluate `openai/gpt-4o-mini`, `google/gemini-2.0-flash-001`, and `anthropic/claude-3.5-sonnet` on tool grounding, schema compliance, and token usage (`total_tokens`, `avg_tokens_per_decision`) across the same snapshots.
+
+---
+
+## 4. Fee & Slippage Friction Stress Test (Multi-Agent Guarded)
+
+Tests alpha robustness of the Multi-Agent Guarded pipeline across exchange fee + slippage tiers from `0 bps` to `25 bps`:
+
+| Friction Tier | Total Return | Excess Return vs. B&H | Max Drawdown | Sharpe | Sortino | Calmar | Fee Drag | Expectancy ($/trade) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **0 bps** (zero-fee baseline) | +11.80% | +18.74% | 2.32% | 8.24 | 15.02 | 5.08 | 0.00% | +$393.38 |
+| **5 bps** (maker/VIP tier) | +11.71% | +18.64% | 2.37% | 8.16 | 14.79 | 4.94 | 0.10% | +$391.68 |
+| **10 bps** (standard taker) | +11.61% | +18.55% | 2.41% | 8.08 | 14.55 | 4.81 | 0.19% | +$389.97 |
+| **25 bps** (high taker + slippage) | +11.32% | +18.26% | 2.55% | 7.82 | 13.73 | 4.44 | 0.48% | +$384.86 |
 
 ---
 
 ## Reproducing
 
-Raw JSON output is saved at [`f8n-Backend/benchmarks/results/agents_eval.json`](f8n-Backend/benchmarks/results/agents_eval.json).
+Raw JSON results are stored in [`f8n-Backend/benchmarks/results/quant_ai.json`](f8n-Backend/benchmarks/results/quant_ai.json).
 
 ```bash
 cd f8n-Backend
-python -m benchmarks.bench_agents_and_eval --out benchmarks/results/agents_eval.json
-pytest --cov=app --cov-branch --cov-fail-under=80
-python scripts/mutation_check.py --min-kill-pct 75 --max-per-file 8
+
+# Offline deterministic multi-regime & safety-guard ablation suite
+python -m benchmarks.bench_quant_ai --out benchmarks/results/quant_ai.json
+
+# Optional: include live OpenRouter multi-model protocol & token evaluation
+OPENROUTER_API_KEY=... python -m benchmarks.bench_quant_ai --live-openrouter --out benchmarks/results/quant_ai.json
 ```
