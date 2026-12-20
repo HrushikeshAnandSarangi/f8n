@@ -96,6 +96,8 @@ export interface AgentDecisionTrace {
   veto_reason: string | null;
   invalid_action: boolean;
   latency_ms: number;
+  langsmith_run_id?: string | null;
+  langsmith_url?: string | null;
 }
 
 export interface AgentBehaviorSummary {

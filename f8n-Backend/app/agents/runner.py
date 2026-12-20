@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from .llm_client import LLMClient, LLMConfig, resolve_llm_config
+from .observability import emit_trace_feedback, trace_span
 from .tools import TOOL_SCHEMAS, AgentToolbox
 
 
@@ -22,6 +23,8 @@ class AgentRunResult:
     latency_ms: float = 0.0
     total_tokens: int = 0
     first_pass_schema_ok: bool = True
+    langsmith_run_id: str | None = None
+    langsmith_url: str | None = None
 
     def to_trace_dict(self, node_id: str, agent_role: str) -> dict[str, Any]:
         return {
@@ -36,6 +39,8 @@ class AgentRunResult:
             "latency_ms": round(self.latency_ms, 3),
             "total_tokens": self.total_tokens,
             "first_pass_schema_ok": self.first_pass_schema_ok,
+            "langsmith_run_id": self.langsmith_run_id,
+            "langsmith_url": self.langsmith_url,
         }
 
 
@@ -202,89 +207,126 @@ def run_tool_calling_agent(
     temperature = float(cfg_dict.get("temperature", 0.2))
 
     toolbox = AgentToolbox(ctx=ctx, require_tool_verification=require_verification)
+    span_inputs = {"role": role, "exchange": exchange, "symbol": symbol, "inputs": in_dict}
+    span_meta = {"provider": llm_cfg.provider, "model": llm_cfg.model, "role": role}
 
-    if llm_cfg.provider == "deterministic" and client_factory is None:
-        decision = _run_deterministic_agent(cfg_dict, in_dict, toolbox, role=role)
+    with trace_span(
+        name=f"agent.{role}",
+        run_type="chain",
+        inputs=span_inputs,
+        metadata=span_meta,
+        tags=[role, llm_cfg.provider],
+    ) as span:
+        if llm_cfg.provider == "deterministic" and client_factory is None:
+            decision = _run_deterministic_agent(cfg_dict, in_dict, toolbox, role=role)
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            span.set_outputs({"decision": decision, "tool_calls": len(toolbox.called_tools)})
+            emit_trace_feedback(
+                span.run_id,
+                {
+                    "tool_grounding": 1.0 if (decision.get("action") == "hold" or toolbox.has_observed_state()) else 0.0,
+                    "first_pass_schema": 1.0 if toolbox.invalid_calls == 0 else 0.0,
+                },
+            )
+            return AgentRunResult(
+                decision=decision,
+                tool_calls=toolbox.called_tools,
+                provider=llm_cfg.provider,
+                model=llm_cfg.model,
+                invalid_action=toolbox.invalid_calls > 0,
+                latency_ms=elapsed_ms,
+                langsmith_run_id=span.run_id,
+                langsmith_url=span.url,
+            )
+
+        client = LLMClient(llm_cfg, client_factory=client_factory)
+        messages = build_agent_messages(cfg_dict, in_dict, role=role)
+        error_msg: str | None = None
+        total_tokens = 0
+        used_prose_fallback = False
+
+        try:
+            for _ in range(max_steps):
+                resp = client.complete(messages, tools=TOOL_SCHEMAS, temperature=temperature)
+                total_tokens += int((resp.usage or {}).get("total_tokens", 0))
+                if resp.used_prose_fallback:
+                    used_prose_fallback = True
+                if not resp.tool_calls:
+                    messages.append({"role": "assistant", "content": resp.content or ""})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "You must call submit_decision with your final action, confidence, and rationale.",
+                        }
+                    )
+                    continue
+
+                assistant_tool_calls = [
+                    {
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"])},
+                    }
+                    for tc in resp.tool_calls
+                ]
+                messages.append({"role": "assistant", "content": resp.content, "tool_calls": assistant_tool_calls})
+
+                for tc in resp.tool_calls:
+                    tool_result = toolbox.execute_tool(tc["name"], tc["arguments"])
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": json.dumps(tool_result),
+                        }
+                    )
+
+                if toolbox.submitted_decision is not None:
+                    break
+        except Exception as exc:  # noqa: BLE001
+            error_msg = str(exc)
+
         elapsed_ms = (time.perf_counter() - started) * 1000.0
+        if toolbox.submitted_decision is None:
+            reason = error_msg or "Agent did not submit a valid decision within max_tool_steps; defaulting to HOLD."
+            hold = _default_hold_decision(exchange, symbol, reason)
+            span.set_outputs({"decision": hold, "invalid_action": True})
+            if error_msg:
+                span.set_error(error_msg)
+            emit_trace_feedback(span.run_id, {"tool_grounding": 0.0, "first_pass_schema": 0.0})
+            return AgentRunResult(
+                decision=hold,
+                tool_calls=toolbox.called_tools,
+                provider=llm_cfg.provider,
+                model=llm_cfg.model,
+                invalid_action=True,
+                error=error_msg,
+                latency_ms=elapsed_ms,
+                total_tokens=total_tokens,
+                first_pass_schema_ok=False,
+                langsmith_run_id=span.run_id,
+                langsmith_url=span.url,
+            )
+
+        first_pass_ok = toolbox.invalid_calls == 0 and not used_prose_fallback
+        span.set_outputs({"decision": toolbox.submitted_decision, "total_tokens": total_tokens})
+        emit_trace_feedback(
+            span.run_id,
+            {
+                "tool_grounding": 1.0 if (toolbox.submitted_decision["action"] == "hold" or toolbox.has_observed_state()) else 0.0,
+                "first_pass_schema": 1.0 if first_pass_ok else 0.0,
+            },
+        )
         return AgentRunResult(
-            decision=decision,
+            decision=toolbox.submitted_decision,
             tool_calls=toolbox.called_tools,
             provider=llm_cfg.provider,
             model=llm_cfg.model,
             invalid_action=toolbox.invalid_calls > 0,
-            latency_ms=elapsed_ms,
-        )
-
-    client = LLMClient(llm_cfg, client_factory=client_factory)
-    messages = build_agent_messages(cfg_dict, in_dict, role=role)
-    error_msg: str | None = None
-    total_tokens = 0
-    used_prose_fallback = False
-
-    try:
-        for _ in range(max_steps):
-            resp = client.complete(messages, tools=TOOL_SCHEMAS, temperature=temperature)
-            total_tokens += int((resp.usage or {}).get("total_tokens", 0))
-            if resp.used_prose_fallback:
-                used_prose_fallback = True
-            if not resp.tool_calls:
-                messages.append({"role": "assistant", "content": resp.content or ""})
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "You must call submit_decision with your final action, confidence, and rationale.",
-                    }
-                )
-                continue
-
-            assistant_tool_calls = [
-                {
-                    "id": tc["id"],
-                    "type": "function",
-                    "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"])},
-                }
-                for tc in resp.tool_calls
-            ]
-            messages.append({"role": "assistant", "content": resp.content, "tool_calls": assistant_tool_calls})
-
-            for tc in resp.tool_calls:
-                tool_result = toolbox.execute_tool(tc["name"], tc["arguments"])
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": json.dumps(tool_result),
-                    }
-                )
-
-            if toolbox.submitted_decision is not None:
-                break
-    except Exception as exc:  # noqa: BLE001
-        error_msg = str(exc)
-
-    elapsed_ms = (time.perf_counter() - started) * 1000.0
-    if toolbox.submitted_decision is None:
-        reason = error_msg or "Agent did not submit a valid decision within max_tool_steps; defaulting to HOLD."
-        return AgentRunResult(
-            decision=_default_hold_decision(exchange, symbol, reason),
-            tool_calls=toolbox.called_tools,
-            provider=llm_cfg.provider,
-            model=llm_cfg.model,
-            invalid_action=True,
             error=error_msg,
             latency_ms=elapsed_ms,
             total_tokens=total_tokens,
-            first_pass_schema_ok=False,
+            first_pass_schema_ok=first_pass_ok,
+            langsmith_run_id=span.run_id,
+            langsmith_url=span.url,
         )
-
-    return AgentRunResult(
-        decision=toolbox.submitted_decision,
-        tool_calls=toolbox.called_tools,
-        provider=llm_cfg.provider,
-        model=llm_cfg.model,
-        invalid_action=toolbox.invalid_calls > 0,
-        error=error_msg,
-        latency_ms=elapsed_ms,
-        total_tokens=total_tokens,
-        first_pass_schema_ok=(toolbox.invalid_calls == 0 and not used_prose_fallback),
-    )

@@ -272,6 +272,16 @@ export default function BacktestDetailPage() {
                       <p className="mt-1 text-xs text-muted-foreground">{tr.decision.rationale}</p>
                     )}
                     {tr.veto_reason && <p className="mt-1 text-xs text-rose-500">Guard Veto: {tr.veto_reason}</p>}
+                    {tr.langsmith_url && (
+                      <a
+                        href={tr.langsmith_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-1 inline-block text-xs text-primary hover:underline"
+                      >
+                        View in LangSmith ↗
+                      </a>
+                    )}
                     {expanded && (
                       <pre className="mt-2 max-h-60 overflow-auto rounded bg-muted p-2 text-[11px]">
                         {JSON.stringify(tr.tool_calls, null, 2)}

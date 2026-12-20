@@ -180,6 +180,7 @@ Nothing below is required to get a price-based (non-sentiment) arbitrage agent r
 | `LLM_PROVIDER` | `auto`, `openrouter`, `openai_compatible`, or `deterministic` | No — defaults to `deterministic` when no keys are set |
 | `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` | Enables OpenRouter LLM tool-calling agents (e.g. `openai/gpt-4o-mini`, `anthropic/claude-3.5-sonnet`) | No — skipped if unset |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | Enables any OpenAI-compatible API (OpenAI, Groq, Together, Ollama, vLLM) | No — skipped if unset |
+| `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | Enables opt-in LangSmith hierarchical tracing, feedback scores, and dataset evals | No — disabled by default |
 
 **Frontend (`f8n/.env.local`)**
 

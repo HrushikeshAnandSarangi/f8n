@@ -1,5 +1,7 @@
 from collections import defaultdict, deque
+from contextlib import nullcontext
 
+from app.agents.observability import is_langsmith_enabled, trace_span
 from app.blocks.registry import get_block
 
 ACTION_CATEGORY = "action"
@@ -103,27 +105,45 @@ class GraphEngine:
 
     def run_tick(self, graph: dict, ctx) -> list:
         order, nodes, incoming = topological_order(graph)
+        has_agents = any(str(nodes[nid].get("type", "")).startswith("agent.") for nid in order)
+        session_id = getattr(ctx, "session_id", None) if ctx is not None else None
+        mode = "live_paper" if session_id is not None else "backtest_or_eval"
+
+        tick_cm = (
+            trace_span(
+                name="f8n.graph_tick",
+                run_type="chain",
+                inputs={"node_count": len(order), "mode": mode},
+                metadata={"session_id": session_id, "mode": mode},
+                tags=[mode],
+            )
+            if (has_agents and is_langsmith_enabled())
+            else nullcontext()
+        )
 
         outputs = {}
         signals = []
         prev_node_id = getattr(ctx, "current_node_id", None) if ctx is not None else None
-        try:
-            for node_id in order:
-                node = nodes[node_id]
-                block_cls = get_block(node["type"])
-                block_inputs = {}
-                for source_id, source_handle, target_handle in incoming.get(node_id, []):
-                    block_inputs[target_handle] = outputs.get(source_id, {}).get(source_handle)
+        with tick_cm as span:
+            try:
+                for node_id in order:
+                    node = nodes[node_id]
+                    block_cls = get_block(node["type"])
+                    block_inputs = {}
+                    for source_id, source_handle, target_handle in incoming.get(node_id, []):
+                        block_inputs[target_handle] = outputs.get(source_id, {}).get(source_handle)
 
+                    if ctx is not None and hasattr(ctx, "current_node_id"):
+                        ctx.current_node_id = node_id
+                    result = block_cls().execute(node.get("config") or {}, block_inputs, ctx) or {}
+                    outputs[node_id] = result
+
+                    if block_cls.spec.category == ACTION_CATEGORY and result.get("triggered"):
+                        signals.append({"node_id": node_id, **result})
+            finally:
                 if ctx is not None and hasattr(ctx, "current_node_id"):
-                    ctx.current_node_id = node_id
-                result = block_cls().execute(node.get("config") or {}, block_inputs, ctx) or {}
-                outputs[node_id] = result
-
-                if block_cls.spec.category == ACTION_CATEGORY and result.get("triggered"):
-                    signals.append({"node_id": node_id, **result})
-        finally:
-            if ctx is not None and hasattr(ctx, "current_node_id"):
-                ctx.current_node_id = prev_node_id
+                    ctx.current_node_id = prev_node_id
+            if span is not None:
+                span.set_outputs({"signals_triggered": len(signals)})
 
         return signals

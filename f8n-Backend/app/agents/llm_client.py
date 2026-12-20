@@ -244,6 +244,8 @@ class LLMClient:
 
         from openai import OpenAI
 
+        from .observability import maybe_wrap_openai_client
+
         kwargs: dict[str, Any] = {
             "api_key": self.config.api_key or "not-needed",
             "timeout": self.config.timeout_seconds,
@@ -255,7 +257,7 @@ class LLMClient:
             if headers:
                 kwargs["default_headers"] = headers
 
-        self._sdk_client = OpenAI(**kwargs)
+        self._sdk_client = maybe_wrap_openai_client(OpenAI(**kwargs))
         return self._sdk_client
 
     def complete(

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .observability import trace_span
+
 OBSERVATION_TOOLS = frozenset({"get_price_quote", "get_spread", "get_sentiment", "get_portfolio_state"})
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -157,37 +159,44 @@ class AgentToolbox:
         return any(call["name"] in OBSERVATION_TOOLS and call.get("ok") for call in self.called_tools)
 
     def execute_tool(self, name: str, arguments: Any) -> dict[str, Any]:
-        args, err = _coerce_args(arguments)
-        if err:
-            self.invalid_calls += 1
-            result = {"ok": False, "error": err}
-            self.called_tools.append({"name": name, "arguments": arguments, "ok": False, "result": result})
+        with trace_span(
+            name=f"tool:{name}",
+            run_type="tool",
+            inputs={"tool": name, "arguments": arguments},
+        ) as span:
+            args, err = _coerce_args(arguments)
+            if err:
+                self.invalid_calls += 1
+                result = {"ok": False, "error": err}
+                self.called_tools.append({"name": name, "arguments": arguments, "ok": False, "result": result})
+                span.set_outputs(result)
+                return result
+
+            assert args is not None
+            if name == "get_price_quote":
+                result = self._tool_get_price_quote(args)
+            elif name == "get_spread":
+                result = self._tool_get_spread(args)
+            elif name == "get_sentiment":
+                result = self._tool_get_sentiment(args)
+            elif name == "get_portfolio_state":
+                result = self._tool_get_portfolio_state()
+            elif name == "submit_decision":
+                result = self._tool_submit_decision(args)
+            else:
+                self.invalid_calls += 1
+                result = {"ok": False, "error": f"Unknown tool: {name}"}
+
+            self.called_tools.append(
+                {
+                    "name": name,
+                    "arguments": args,
+                    "ok": bool(result.get("ok")),
+                    "result": result,
+                }
+            )
+            span.set_outputs(result)
             return result
-
-        assert args is not None
-        if name == "get_price_quote":
-            result = self._tool_get_price_quote(args)
-        elif name == "get_spread":
-            result = self._tool_get_spread(args)
-        elif name == "get_sentiment":
-            result = self._tool_get_sentiment(args)
-        elif name == "get_portfolio_state":
-            result = self._tool_get_portfolio_state()
-        elif name == "submit_decision":
-            result = self._tool_submit_decision(args)
-        else:
-            self.invalid_calls += 1
-            result = {"ok": False, "error": f"Unknown tool: {name}"}
-
-        self.called_tools.append(
-            {
-                "name": name,
-                "arguments": args,
-                "ok": bool(result.get("ok")),
-                "result": result,
-            }
-        )
-        return result
 
     def _tool_get_price_quote(self, args: dict[str, Any]) -> dict[str, Any]:
         exchange = args.get("exchange")

@@ -82,6 +82,8 @@ def _execute_agent_block(config: dict, inputs: dict, ctx, role: str) -> dict:
         "tool_calls": run_result.tool_calls,
         "invalid_action": run_result.invalid_action,
         "latency_ms": round(run_result.latency_ms, 3),
+        "langsmith_run_id": run_result.langsmith_run_id,
+        "langsmith_url": run_result.langsmith_url,
     }
     output = {
         "signal": signal_payload,

@@ -220,6 +220,16 @@ export default function PaperSessionDetailPage() {
                 </div>
                 {tr.decision.rationale && <p className="mt-1 text-xs text-muted-foreground">{tr.decision.rationale}</p>}
                 {tr.veto_reason && <p className="mt-1 text-xs text-rose-500">Veto: {tr.veto_reason}</p>}
+                {tr.langsmith_url && (
+                  <a
+                    href={tr.langsmith_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-1 inline-block text-xs text-primary hover:underline"
+                  >
+                    View in LangSmith ↗
+                  </a>
+                )}
               </div>
             ))}
           </div>

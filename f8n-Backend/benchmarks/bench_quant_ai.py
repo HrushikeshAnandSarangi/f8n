@@ -353,6 +353,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default="")
     parser.add_argument("--live-openrouter", action="store_true")
+    parser.add_argument("--langsmith-eval", action="store_true")
     parser.add_argument(
         "--models",
         nargs="*",
@@ -363,6 +364,17 @@ def main():
     payload = run_offline_suite()
     if args.live_openrouter:
         payload["live_openrouter_eval"] = run_live_openrouter_eval(args.models)
+    if args.langsmith_eval:
+        from app.agents.langsmith_eval import run_langsmith_experiment
+
+        times, frames, snaps = _build_multi_regime_dataset(bars_per_regime=120)
+        payload["langsmith_experiments"] = run_langsmith_experiment(
+            args.models,
+            times,
+            frames,
+            snaps,
+            sample_indices=[0, 30, 60, 120, 150, 180],
+        )
 
     text = json.dumps(payload, indent=2)
     print(text)

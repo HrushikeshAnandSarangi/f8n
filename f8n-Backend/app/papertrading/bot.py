@@ -12,6 +12,7 @@ import os
 import threading
 from datetime import datetime, timezone
 
+from app.agents.observability import emit_trace_feedback
 from app.execution.portfolio import Portfolio
 from app.extensions import db, socketio
 from app.graph.engine import GraphEngine
@@ -70,7 +71,7 @@ def run_paper_session(app, session_id, stop_event):
                     signals = engine.run_tick(session.graph_json, ctx)
                     _persist_traces(session_id, ctx.traces)
                     for signal in signals:
-                        _apply_signal(session_id, portfolio, signal, on_log)
+                        _apply_signal(session_id, portfolio, signal, on_log, traces=ctx.traces)
                     _record_equity(session_id, portfolio.equity(ctx.get_price))
 
                     if ctx.halt_reason:
@@ -128,7 +129,7 @@ def _get_binance_testnet_client():
         return _testnet_clients[cache_key]
 
 
-def _apply_signal(session_id, portfolio, signal, on_log):
+def _apply_signal(session_id, portfolio, signal, on_log, traces=None):
     exchange, symbol = signal["exchange"], signal["symbol"]
     quantity, fee_pct, action = signal["quantity"], signal.get("fee_pct", 0.001), signal["action"]
 
@@ -157,6 +158,16 @@ def _apply_signal(session_id, portfolio, signal, on_log):
     if result is None:
         on_log(f"Skipped {action} {quantity} {symbol} on {exchange}: insufficient paper funds/position", "warn")
         return
+
+    if result["pnl"] is not None and traces:
+        for tr in reversed(traces):
+            if tr.get("langsmith_run_id"):
+                emit_trace_feedback(
+                    tr["langsmith_run_id"],
+                    {"realized_pnl_positive": 1.0 if result["pnl"] > 0 else 0.0},
+                    comments={"realized_pnl_positive": f"PnL=${result['pnl']:.4f}"},
+                )
+                break
 
     _record_trade(session_id, symbol, action, exchange, price, quantity, result["fee"], is_testnet_order, order_id, result["pnl"])
     tag = "TESTNET" if is_testnet_order else "PAPER"
@@ -214,6 +225,8 @@ def _persist_traces(session_id, traces):
             veto_reason=tr.get("veto_reason"),
             invalid_action=bool(tr.get("invalid_action", False)),
             latency_ms=float(tr.get("latency_ms", 0.0)),
+            langsmith_run_id=tr.get("langsmith_run_id"),
+            langsmith_url=tr.get("langsmith_url"),
         )
         db.session.add(row)
         saved.append(row)

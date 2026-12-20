@@ -26,6 +26,8 @@ class AgentDecisionTrace(db.Model):
     veto_reason = db.Column(db.Text, nullable=True)
     invalid_action = db.Column(db.Boolean, nullable=False, default=False)
     latency_ms = db.Column(db.Float, nullable=False, default=0.0)
+    langsmith_run_id = db.Column(db.String(64), nullable=True)
+    langsmith_url = db.Column(db.Text, nullable=True)
 
     def to_dict(self):
         return {
@@ -43,4 +45,6 @@ class AgentDecisionTrace(db.Model):
             "veto_reason": self.veto_reason,
             "invalid_action": self.invalid_action,
             "latency_ms": self.latency_ms,
+            "langsmith_run_id": self.langsmith_run_id,
+            "langsmith_url": self.langsmith_url,
         }

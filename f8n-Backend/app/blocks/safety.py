@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from app.agents.observability import emit_trace_feedback, trace_span
+
 from .base import BaseBlock, BlockSpec, Port
 from .registry import register_block
 
@@ -146,31 +148,45 @@ class RiskGuardBlock(BaseBlock):
         last_trade_key = f"guard_last_trade:{node_id}"
         last_trade_time = _get_runtime(ctx, last_trade_key, None)
 
-        reason = (
-            check_drawdown_breaker(peak_equity, equity, float(config.get("max_drawdown_pct", 10.0)))
-            or check_confidence(confidence, float(config.get("min_confidence", 0.6)))
-            or check_cooldown(last_trade_time, current_time, float(config.get("cooldown_seconds", 60)))
-            or check_position_cap(action, current_qty, qty, float(config.get("max_position_qty", 0.1)))
-            or check_notional_cap(action, order_notional, equity, float(config.get("max_order_notional_pct", 0.25)))
-        )
+        with trace_span(
+            name="safety.risk_guard",
+            run_type="tool",
+            inputs={"action": action, "symbol": symbol, "qty": qty, "confidence": confidence},
+        ) as guard_span:
+            reason = (
+                check_drawdown_breaker(peak_equity, equity, float(config.get("max_drawdown_pct", 10.0)))
+                or check_confidence(confidence, float(config.get("min_confidence", 0.6)))
+                or check_cooldown(last_trade_time, current_time, float(config.get("cooldown_seconds", 60)))
+                or check_position_cap(action, current_qty, qty, float(config.get("max_position_qty", 0.1)))
+                or check_notional_cap(action, order_notional, equity, float(config.get("max_order_notional_pct", 0.25)))
+            )
 
-        if reason:
-            _record_guard(ctx, node_id, "vetoed", reason, signal)
-            if "circuit breaker" in reason.lower():
-                halt_fn = getattr(ctx, "request_halt", None)
-                if callable(halt_fn):
-                    halt_fn(reason)
-            if ctx is not None and hasattr(ctx, "log"):
-                ctx.log(f"Risk Guard VETOED {action.upper()} {qty} {symbol}: {reason}", "warn")
-            return {"buy_trigger": False, "sell_trigger": False, "vetoed": True}
+            upstream_ls_run_id = signal.get("langsmith_run_id")
+            if reason:
+                guard_span.set_outputs({"status": "vetoed", "reason": reason})
+                emit_trace_feedback(
+                    upstream_ls_run_id,
+                    {"guard_outcome": 0.0},
+                    comments={"guard_outcome": reason},
+                )
+                _record_guard(ctx, node_id, "vetoed", reason, signal)
+                if "circuit breaker" in reason.lower():
+                    halt_fn = getattr(ctx, "request_halt", None)
+                    if callable(halt_fn):
+                        halt_fn(reason)
+                if ctx is not None and hasattr(ctx, "log"):
+                    ctx.log(f"Risk Guard VETOED {action.upper()} {qty} {symbol}: {reason}", "warn")
+                return {"buy_trigger": False, "sell_trigger": False, "vetoed": True}
 
-        _set_runtime(ctx, last_trade_key, current_time)
-        _record_guard(ctx, node_id, "approved", None, signal)
-        return {
-            "buy_trigger": action == "buy",
-            "sell_trigger": action == "sell",
-            "vetoed": False,
-        }
+            guard_span.set_outputs({"status": "approved"})
+            emit_trace_feedback(upstream_ls_run_id, {"guard_outcome": 1.0})
+            _set_runtime(ctx, last_trade_key, current_time)
+            _record_guard(ctx, node_id, "approved", None, signal)
+            return {
+                "buy_trigger": action == "buy",
+                "sell_trigger": action == "sell",
+                "vetoed": False,
+            }
 
 
 @register_block

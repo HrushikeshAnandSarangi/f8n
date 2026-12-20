@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from app.agents.observability import emit_trace_feedback, is_langsmith_enabled
 from app.execution.portfolio import Portfolio
 from app.extensions import db
 from app.graph.engine import GraphEngine
@@ -90,6 +91,8 @@ def _execute(run: BacktestRun):
                 veto_reason=tr.get("veto_reason"),
                 invalid_action=bool(tr.get("invalid_action", False)),
                 latency_ms=float(tr.get("latency_ms", 0.0)),
+                langsmith_run_id=tr.get("langsmith_run_id"),
+                langsmith_url=tr.get("langsmith_url"),
             )
         )
 
@@ -104,6 +107,27 @@ def _execute(run: BacktestRun):
         halted_by_guard=ctx.halt_reason,
         price_frames=frames,
     )
+    if is_langsmith_enabled():
+        _emit_backtest_feedback(ctx.traces, frames)
+
+
+def _emit_backtest_feedback(traces, price_frames, horizon_bars: int = 15):
+    for tr in traces:
+        ls_run_id = tr.get("langsmith_run_id")
+        if not ls_run_id or tr.get("guard_status") != "vetoed":
+            continue
+        decision = tr.get("decision") or {}
+        series = price_frames.get((decision.get("exchange"), decision.get("symbol")))
+        ts = tr.get("timestamp")
+        if series is None or len(series) < 2 or ts is None:
+            continue
+        idx = max(0, min(int(series.index.searchsorted(ts, side="right") - 1), len(series) - 1))
+        fut_idx = min(len(series) - 1, idx + horizon_bars)
+        if fut_idx > idx:
+            p_now, p_fut = float(series.iloc[idx]), float(series.iloc[fut_idx])
+            action = decision.get("action")
+            beneficial = (action == "buy" and p_fut <= p_now) or (action == "sell" and p_fut >= p_now)
+            emit_trace_feedback(ls_run_id, {"counterfactual_veto_beneficial": 1.0 if beneficial else 0.0})
 
 
 def exchange_symbol_pairs(graph):

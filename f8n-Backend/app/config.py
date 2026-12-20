@@ -19,6 +19,11 @@ class BaseConfig:
     REDDIT_USER_AGENT = os.environ.get("REDDIT_USER_AGENT", "f8n-agent/1.0")
 
 
+    LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "auto")
+    LANGSMITH_TRACING = os.environ.get("LANGSMITH_TRACING", "false")
+    LANGSMITH_PROJECT = os.environ.get("LANGSMITH_PROJECT", "f8n-trading-agents")
+
+
 class DevelopmentConfig(BaseConfig):
     DEBUG = True
 
@@ -30,6 +35,7 @@ class ProductionConfig(BaseConfig):
 class TestingConfig(BaseConfig):
     TESTING = True
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
+    LANGSMITH_TRACING = "false"
 
 
 config_by_name = {
